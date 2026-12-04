@@ -67,12 +67,44 @@ pub(crate) enum Step<U> {
 	},
 	Named {
 		name: String,
+		#[cfg_attr(feature = "serde", serde(with = "present"))]
 		user: Option<U>,
 		state: Option<PasskeyAuthentication>,
 	},
 	Discoverable {
 		state: DiscoverableAuthentication,
 	},
+}
+
+/// An optional user kept as `[]` or `[user]`, so a user that serializes to `null`, like `()`,
+/// is not read back as absent. A bare value or `null` from an older row still loads.
+#[cfg(feature = "serde")]
+pub(crate) mod present {
+	use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+	pub fn serialize<U: Serialize, S: Serializer>(
+		user: &Option<U>,
+		to: S,
+	) -> Result<S::Ok, S::Error> {
+		user.as_slice().serialize(to)
+	}
+
+	pub fn deserialize<'de, U, D>(from: D) -> Result<Option<U>, D::Error>
+	where
+		U: Deserialize<'de>,
+		D: Deserializer<'de>,
+	{
+		#[derive(Deserialize)]
+		#[serde(untagged, bound = "U: Deserialize<'de>")]
+		enum Form<U> {
+			Listed(Vec<U>),
+			Bare(Option<U>),
+		}
+		Ok(match Form::deserialize(from)? {
+			Form::Listed(users) => users.into_iter().next(),
+			Form::Bare(user) => user,
+		})
+	}
 }
 
 impl<U> Ceremony<U> {
