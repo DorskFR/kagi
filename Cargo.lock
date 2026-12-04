@@ -987,11 +987,13 @@ dependencies = [
 
 [[package]]
 name = "kagi"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "base64 0.23.1",
  "getrandom",
+ "p256",
  "serde",
+ "serde_cbor_2",
  "serde_json",
  "sha2",
  "thiserror 2.0.21",

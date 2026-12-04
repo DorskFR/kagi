@@ -1,6 +1,6 @@
 [package]
 name = "kagi"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2024"
 rust-version = "1.94"
 license = "MIT"
@@ -30,5 +30,7 @@ thiserror = "2"
 webauthn-rs = { version = "=0.6.2", default-features = false, features = ["conditional-ui"] }
 
 [dev-dependencies]
+p256 = { version = "=0.14.0", features = ["ecdsa"] }
+serde_cbor_2 = "=0.13.0"
 tokio = { version = "1", features = ["macros", "rt"] }
 ts-rs = "12"

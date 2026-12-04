@@ -867,6 +867,11 @@ mod shared_store {
 	}
 
 	#[tokio::test]
+	async fn a_real_passkey_signs_in_through_serialized_ceremonies() {
+		register_then_sign_in(&shared()).await;
+	}
+
+	#[tokio::test]
 	async fn carried_data_survives_the_store_and_older_rows_still_load() {
 		let (kagi, att) = (shared(), attestation());
 		let store = Credentials::default();
@@ -908,4 +913,184 @@ mod shared_store {
 			assert_eq!(serde_json::to_value(purpose).unwrap(), name);
 		}
 	}
+}
+
+/// A software ES256 authenticator that answers like a synced passkey: user verified,
+/// backup eligible and backed up, counter left at zero.
+mod soft {
+	use p256::ecdsa::signature::Signer;
+	use p256::ecdsa::{DerSignature, SigningKey};
+	use serde_cbor_2::Value as Cbor;
+	use sha2::{Digest, Sha256};
+
+	use super::*;
+
+	const FLAGS: u8 = 0x01 | 0x04 | 0x08 | 0x10;
+
+	pub struct SoftKey {
+		key: SigningKey,
+		id: Vec<u8>,
+		handle: Option<Vec<u8>>,
+	}
+
+	impl SoftKey {
+		pub fn new() -> Self {
+			Self {
+				key: SigningKey::from_slice(&[0x42; 32]).unwrap(),
+				id: vec![0xd9; 16],
+				handle: None,
+			}
+		}
+
+		fn rp_hash(options: &Value) -> Vec<u8> {
+			let rp = options["rpId"]
+				.as_str()
+				.or_else(|| options["rp"]["id"].as_str())
+				.unwrap();
+			Sha256::digest(rp.as_bytes()).to_vec()
+		}
+
+		fn client_data(kind: &str, options: &Value) -> Vec<u8> {
+			serde_json::to_vec(&json!({
+				"type": kind,
+				"challenge": options["challenge"],
+				"origin": url().origin().ascii_serialization(),
+				"crossOrigin": false,
+			}))
+			.unwrap()
+		}
+
+		pub fn register(&mut self, options: &Value) -> RegisterPublicKeyCredential {
+			let options = &options["publicKey"];
+			self.handle = Some(
+				URL_SAFE_NO_PAD
+					.decode(options["user"]["id"].as_str().unwrap())
+					.unwrap(),
+			);
+			let point = self.key.verifying_key().to_sec1_point(false);
+			let cose = Cbor::Map(
+				[
+					(Cbor::Integer(1), Cbor::Integer(2)),
+					(Cbor::Integer(3), Cbor::Integer(-7)),
+					(Cbor::Integer(-1), Cbor::Integer(1)),
+					(Cbor::Integer(-2), Cbor::Bytes(point.x().unwrap().to_vec())),
+					(Cbor::Integer(-3), Cbor::Bytes(point.y().unwrap().to_vec())),
+				]
+				.into_iter()
+				.collect(),
+			);
+			let mut auth = Self::rp_hash(options);
+			auth.push(FLAGS | 0x40);
+			auth.extend(0u32.to_be_bytes());
+			auth.extend([0; 16]);
+			auth.extend((self.id.len() as u16).to_be_bytes());
+			auth.extend(&self.id);
+			auth.extend(serde_cbor_2::to_vec(&cose).unwrap());
+			let object = Cbor::Map(
+				[
+					(Cbor::Text("fmt".into()), Cbor::Text("none".into())),
+					(Cbor::Text("attStmt".into()), Cbor::Map(Default::default())),
+					(Cbor::Text("authData".into()), Cbor::Bytes(auth)),
+				]
+				.into_iter()
+				.collect(),
+			);
+			serde_json::from_value(json!({
+				"id": b64(&self.id),
+				"rawId": b64(&self.id),
+				"type": "public-key",
+				"response": {
+					"attestationObject": b64(&serde_cbor_2::to_vec(&object).unwrap()),
+					"clientDataJSON": b64(&Self::client_data("webauthn.create", options)),
+					"transports": ["internal", "hybrid"],
+				},
+				"clientExtensionResults": { "credProps": { "rk": true } },
+			}))
+			.unwrap()
+		}
+
+		pub fn sign(&self, options: &Value) -> PublicKeyCredential {
+			let options = &options["publicKey"];
+			let mut auth = Self::rp_hash(options);
+			auth.push(FLAGS);
+			auth.extend(0u32.to_be_bytes());
+			let client = Self::client_data("webauthn.get", options);
+			let mut signed = auth.clone();
+			signed.extend(Sha256::digest(&client));
+			let signature: DerSignature = self.key.sign(&signed);
+			serde_json::from_value(json!({
+				"id": b64(&self.id),
+				"rawId": b64(&self.id),
+				"type": "public-key",
+				"response": {
+					"authenticatorData": b64(&auth),
+					"clientDataJSON": b64(&client),
+					"signature": b64(signature.as_bytes()),
+					"userHandle": self.handle.as_deref().map(b64),
+				},
+				"clientExtensionResults": {},
+			}))
+			.unwrap()
+		}
+	}
+}
+
+async fn register_then_sign_in<S: CeremonyStore<u32>>(kagi: &Kagi<u32, S>) {
+	let store = Credentials::default();
+	let mut key = soft::SoftKey::new();
+	let challenge = kagi
+		.start_registration(&store, account(1), fresh(), "s", home())
+		.await
+		.unwrap();
+	let created = serde_json::to_value(&challenge.options).unwrap();
+	let credential = key.register(&created);
+	kagi.finish_registration(&store, &challenge.ceremony, "s", &credential, "soft")
+		.await
+		.unwrap();
+
+	let named = kagi
+		.start_sign_in(&store, "jeanne", Some(&1), home())
+		.await
+		.unwrap();
+	let signed = kagi
+		.finish_sign_in(&store, &named.ceremony, &key.sign(&options(&named)))
+		.await;
+	assert!(signed.is_ok(), "named sign-in: {signed:?}");
+
+	let discoverable = kagi.start_discoverable(home(), true).await.unwrap();
+	let answer = key.sign(&serde_json::to_value(&discoverable.options).unwrap());
+	let signed = kagi
+		.finish_sign_in(&store, &discoverable.ceremony, &answer)
+		.await;
+	assert!(signed.is_ok(), "discoverable sign-in: {signed:?}");
+}
+
+#[tokio::test]
+async fn a_real_passkey_registers_and_signs_in() {
+	register_then_sign_in(&kagi()).await;
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn a_present_user_stays_present_even_when_it_serializes_to_null() {
+	#[derive(serde::Serialize, serde::Deserialize)]
+	#[serde(bound = "U: serde::Serialize + serde::de::DeserializeOwned")]
+	struct Row<U> {
+		#[serde(with = "crate::ceremony::present")]
+		user: Option<U>,
+	}
+	let round = |row: Row<()>| -> Option<()> {
+		let json = serde_json::to_string(&row).unwrap();
+		serde_json::from_str::<Row<()>>(&json).unwrap().user
+	};
+	assert_eq!(round(Row { user: Some(()) }), Some(()));
+	assert_eq!(round(Row { user: None }), None);
+	let old = |json: &str| serde_json::from_str::<Row<u32>>(json).unwrap().user;
+	assert_eq!(
+		old(r#"{"user":5}"#),
+		Some(5),
+		"a bare value from an older row"
+	);
+	assert_eq!(old(r#"{"user":null}"#), None);
+	assert_eq!(old(r#"{"user":[5]}"#), Some(5));
 }
