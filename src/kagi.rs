@@ -12,7 +12,7 @@ use webauthn_rs::prelude::{
 use crate::ceremony::{Step, digest};
 use crate::{
 	Ceremony, CeremonyStore, CredentialStore, Decoys, Error, MemoryCeremonies, PasskeyRole, Proof,
-	Purpose, RegistrationChallenge, Removal, SignInChallenge, StoredPasskey, normalize,
+	Purpose, RegistrationChallenge, Removal, SignInChallenge, StepUp, StoredPasskey, normalize,
 	relying_party,
 };
 
@@ -155,6 +155,12 @@ where
 
 	pub const fn ceremonies(&self) -> &S {
 		&self.ceremonies
+	}
+
+	/// Whether an app-guarded action (renaming or removing a passkey, ending sessions) may
+	/// run: the session's last human sign-in assertion must lie inside the step-up window.
+	pub fn recent_sign_in(&self, signed_in_at: Option<SystemTime>) -> Result<(), StepUp> {
+		crate::policy::recent(signed_in_at, SystemTime::now(), self.step_up)
 	}
 
 	async fn take(&self, id: &str, purpose: Purpose) -> Result<Step<U>, Error> {

@@ -5,11 +5,11 @@
 Both ship from this repo and are consumed by git tag:
 
 ```toml
-kagi = { git = "https://github.com/DorskFR/kagi", tag = "v0.2.1" }
+kagi = { git = "https://github.com/DorskFR/kagi", tag = "v0.3.0" }
 ```
 
 ```json
-"@dorsk/kagi": "github:DorskFR/kagi#v0.2.1"
+"@dorsk/kagi": "github:DorskFR/kagi#v0.3.0"
 ```
 
 kagi does the WebAuthn ceremonies and the rules around them. It returns verified
@@ -50,6 +50,9 @@ kagi does the WebAuthn ceremonies and the rules around them. It returns verified
   - `Proof::Grant { grant }`: an invite or reset token the app has already verified. This enrols
     identifier + passkey with no password; the grant reference comes back from
     `finish_enrolment`.
+  - Too old a sign-in is `Error::StepUp(StepUp { signed_in_at, window })`. Actions the app guards
+    itself (renaming or removing a passkey, ending sessions) use `Kagi::recent_sign_in`, so every
+    change judges the same window and answers the same details.
   - The ceremony is bound to a `binding` string (session id, grant) checked again at the finish.
   - `start_registration_with` keeps a small app value server side with the ceremony, such as the
     label chosen at the start, and hands it back as `Registered::data` / `Enrolment::data`.
@@ -74,6 +77,64 @@ a user, rate limiting (count every `Error::Rejected { name }` and `Error::Cloned
 carry the name the sign-in was started for), keeping `SignedIn::at` on the session it opens, ending
 sessions when a passkey is removed or when the first passkey replaces the password, storing an
 `Enrolment` and consuming its grant in one transaction, and passkey labels and listing.
+
+## App contract
+
+An app that uses kagi takes on the duties below. The left column is what the person can run into,
+the right one what answers it: a kagi type the compiler holds the app to, or a rule only review
+holds it to. `@dorsk/kagi/contract` checks the browser wiring.
+
+### Server
+
+| State | The app |
+| --- | --- |
+| `Error::StepUp(step_up)` from a kagi call or from `recent_sign_in` | answers `StepUpRequired::from(step_up)` (code `step_up_required`, last sign-in, window) in the error body, with a status of its choice |
+| Any action that changes passkeys or sessions | calls `recent_sign_in(session's last human sign-in)` first; never its own window |
+| A sign-in that opens a session | keeps `SignedIn::at` on it; registering a passkey never refreshes it |
+| `Error::Rejected` / `Error::Cloned` | counts it against `name` for rate limiting |
+| A passkey removed, or the first one replacing the password | ends the sessions it opened |
+
+### Browser: `StepUpApp`
+
+Every guarded action runs through `stepUp(app, action, { opensDialog })`. Each hook is required
+(`assert` and `dismissed` excepted), so a state cannot be left unhandled:
+
+| Hook | When | Must |
+| --- | --- | --- |
+| `stepUpOf(error)` | an action failed | return `readStepUp(body)` for the app's step-up answer, `null` otherwise |
+| `startSignIn` / `finishSignIn` | the person agreed to sign in | call the app's sign-in routes for the signed-in account |
+| `confirmIdentity(why)` | before any browser dialog | show its own "Confirm it's you" step: that a sign-in is needed, when the last one was and how recent it must be (`stepUpReason`), and which of the account's passkeys can do it. Resolve on a press: the passkey dialog uses it |
+| `noPasskeyHere(why)` | the sign-in dialog was dismissed or nothing here holds a passkey (browsers do not tell these apart) | offer retrying and the app's recovery route (enrolment code, signing in from another device) |
+| `refused(error)` | the server refused the sign-in, or it could not start | say so; the action is not retried |
+| `resume()` | signed in again, before an action that opens its own dialog (`opensDialog`, e.g. creating a passkey) | ask for one more press: the sign-in used up the last one |
+| `assert` / `dismissed` | optional | run the app's own dialog wrapper, and say which of its errors mean "dismissed" |
+
+Rules no type can hold:
+
+- Never chain a sign-in into another ceremony out of sight. A passkey prompt the person did not
+  ask for reads as the wrong ceremony ("No passkeys found" in the middle of a registration).
+- `beforeRetry` re-checks what the person confirmed (the consequence of a removal) after the sign-in
+  and throws to stop when it changed.
+- Words come from the app; `stepUpReason` and `duration` are there to reuse.
+
+### Contract tests
+
+```ts
+import { stepUpContract, type ContractSubject } from '@dorsk/kagi/contract';
+
+const subject = (): ContractSubject => ({
+	app: (user, env) => ({ ...myStepUpApp(env), ...user }),
+	guarded: () => renamePasskey('id', 'name'), // against a stub server that wants a step-up
+	refuseNextSignIn: () => stubServer.refuseNextSignIn(),
+});
+
+for (const c of stepUpContract) test(c.name, () => c.run(subject()));
+```
+
+The cases run `stepUp` on the app's own `stepUpOf`, sign-in routes and dialog wrapper, against a
+scripted person and authenticator: the step-up comes before any dialog, declining opens nothing,
+a dismissed dialog leads to recovery, a refused sign-in is not retried, and a dialog-opening action
+waits for another press.
 
 ## Rust
 
@@ -151,7 +212,8 @@ if (await autofillSupported()) {
 
 The helpers use the browser's `PublicKeyCredential.parse*FromJSON` and `toJSON` when present and
 fall back to their own base64url code. `ts/generated` holds the wire types (`RegistrationChallenge`,
-`SignInChallenge`, `RegistrationFinish`, `SignInFinish`) generated from the Rust side by ts-rs.
+`SignInChallenge`, `RegistrationFinish`, `SignInFinish`, `StepUpRequired`) generated from the Rust
+side by ts-rs. Guarded actions go through `stepUp` (see the App contract).
 
 ## Development
 

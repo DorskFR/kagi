@@ -20,14 +20,38 @@ impl Proof {
 	pub(crate) fn purpose(&self, now: SystemTime, window: Duration) -> Result<Purpose, Error> {
 		match self {
 			Self::Grant { .. } => Ok(Purpose::Enrol),
-			Self::RecentSignIn { human: false, .. } => Err(Error::StepUp),
-			Self::RecentSignIn { at, human: true } => match now.duration_since(*at) {
-				Ok(age) if age <= window => Ok(Purpose::Register),
-				Ok(_) => Err(Error::StepUp),
-				Err(ahead) if ahead.duration() <= CLOCK_SKEW => Ok(Purpose::Register),
-				Err(_) => Err(Error::StepUp),
-			},
+			Self::RecentSignIn { at, human } => {
+				recent((*human).then_some(*at), now, window)?;
+				Ok(Purpose::Register)
+			}
 		}
+	}
+}
+
+/// Why an action needs a fresh sign-in: when the last human sign-in was, if there was one,
+/// and how recent it has to be. The app sends it to the browser as `StepUpRequired`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StepUp {
+	pub signed_in_at: Option<SystemTime>,
+	pub window: Duration,
+}
+
+pub(crate) fn recent(
+	signed_in_at: Option<SystemTime>,
+	now: SystemTime,
+	window: Duration,
+) -> Result<(), StepUp> {
+	let fresh = signed_in_at.is_some_and(|at| match now.duration_since(at) {
+		Ok(age) => age <= window,
+		Err(ahead) => ahead.duration() <= CLOCK_SKEW,
+	});
+	if fresh {
+		Ok(())
+	} else {
+		Err(StepUp {
+			signed_in_at,
+			window,
+		})
 	}
 }
 
@@ -86,24 +110,41 @@ mod tests {
 			ok(signed_in(now, 600, true), WINDOW).unwrap(),
 			Purpose::Register
 		);
+		let stale = now - Duration::from_secs(601);
 		assert!(matches!(
 			ok(signed_in(now, 601, true), WINDOW),
-			Err(Error::StepUp)
+			Err(Error::StepUp(StepUp { signed_in_at: Some(at), window: WINDOW })) if at == stale
 		));
 		assert!(matches!(
 			ok(signed_in(now, 3600, true), WINDOW),
-			Err(Error::StepUp)
+			Err(Error::StepUp(_))
 		));
 		assert!(ok(signed_in(now, 3600, true), Duration::from_secs(7200)).is_ok());
 		assert!(matches!(
 			ok(signed_in(now, 0, false), WINDOW),
-			Err(Error::StepUp)
+			Err(Error::StepUp(StepUp {
+				signed_in_at: None,
+				..
+			}))
 		));
 		assert!(ok(signed_in(now, -30, true), WINDOW).is_ok());
 		assert!(matches!(
 			ok(signed_in(now, -3600, true), WINDOW),
-			Err(Error::StepUp)
+			Err(Error::StepUp(_))
 		));
+	}
+
+	#[test]
+	fn no_sign_in_is_never_recent() {
+		let now = SystemTime::now();
+		assert_eq!(
+			recent(None, now, WINDOW),
+			Err(StepUp {
+				signed_in_at: None,
+				window: WINDOW
+			})
+		);
+		assert_eq!(recent(Some(now), now, WINDOW), Ok(()));
 	}
 
 	#[test]

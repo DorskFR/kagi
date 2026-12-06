@@ -21,9 +21,12 @@ pub use error::{Error, StoreError};
 pub use kagi::{
 	Account, DEFAULT_STEP_UP, Enrolment, Kagi, Registered, Removed, ResidentKey, Settings, SignedIn,
 };
-pub use policy::{PasskeyRole, Proof};
+pub use policy::{PasskeyRole, Proof, StepUp};
 pub use rp::relying_party;
-pub use wire::{RegistrationChallenge, RegistrationFinish, SignInChallenge, SignInFinish};
+pub use wire::{
+	RegistrationChallenge, RegistrationFinish, STEP_UP_CODE, SignInChallenge, SignInFinish,
+	StepUpRequired,
+};
 
 pub use webauthn_rs;
 pub use webauthn_rs::prelude::{

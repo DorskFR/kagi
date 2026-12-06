@@ -277,7 +277,7 @@ async fn registration_needs_a_recent_human_sign_in_judged_from_its_assertion() {
 	let refused = kagi
 		.start_registration(&store, account(1), stale.clone(), "s", home())
 		.await;
-	assert!(matches!(refused, Err(Error::StepUp)));
+	assert!(matches!(refused, Err(Error::StepUp(_))));
 	let robot = Proof::RecentSignIn {
 		at: SystemTime::now(),
 		human: false,
@@ -285,7 +285,7 @@ async fn registration_needs_a_recent_human_sign_in_judged_from_its_assertion() {
 	let refused = kagi
 		.start_registration(&store, account(1), robot, "s", home())
 		.await;
-	assert!(matches!(refused, Err(Error::StepUp)));
+	assert!(matches!(refused, Err(Error::StepUp(_))));
 	assert!(kagi.ceremonies().keys().is_empty());
 
 	let recent = Proof::RecentSignIn {
@@ -1093,4 +1093,25 @@ fn a_present_user_stays_present_even_when_it_serializes_to_null() {
 	);
 	assert_eq!(old(r#"{"user":null}"#), None);
 	assert_eq!(old(r#"{"user":[5]}"#), Some(5));
+}
+
+#[test]
+fn app_guarded_actions_use_the_same_window_and_answer_its_details() {
+	let kagi = kagi();
+	assert!(kagi.recent_sign_in(Some(SystemTime::now())).is_ok());
+	let at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_765_000_000);
+	let refused = kagi.recent_sign_in(Some(at)).unwrap_err();
+	assert_eq!(
+		refused,
+		StepUp {
+			signed_in_at: Some(at),
+			window: DEFAULT_STEP_UP
+		}
+	);
+	assert_eq!(
+		serde_json::to_value(StepUpRequired::from(refused)).unwrap(),
+		serde_json::json!({ "code": "step_up_required", "signedInAt": 1_765_000_000, "window": 600 })
+	);
+	let never = StepUpRequired::from(kagi.recent_sign_in(None).unwrap_err());
+	assert_eq!(never.signed_in_at, None);
 }

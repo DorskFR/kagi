@@ -2,6 +2,8 @@ use std::time::Duration;
 
 use webauthn_rs::prelude::WebauthnError;
 
+use crate::StepUp;
+
 pub type StoreError = Box<dyn std::error::Error + Send + Sync>;
 
 #[derive(Debug, thiserror::Error)]
@@ -26,8 +28,9 @@ pub enum Error {
 	/// been cloned. `name` is as for `Rejected`.
 	#[error("the passkey's signature counter went backwards")]
 	Cloned { name: Option<String> },
-	#[error("sign in again before adding a passkey")]
-	StepUp,
+	/// The action needs a sign-in within `StepUp::window`: answer it with `StepUpRequired`.
+	#[error("sign in again first")]
+	StepUp(StepUp),
 	#[error("this passkey is already registered")]
 	Duplicate,
 	#[error("the last way to sign in cannot be removed")]
@@ -40,6 +43,12 @@ pub enum Error {
 	Internal(String),
 	#[error("webauthn: {0}")]
 	Webauthn(#[from] WebauthnError),
+}
+
+impl From<StepUp> for Error {
+	fn from(step_up: StepUp) -> Self {
+		Self::StepUp(step_up)
+	}
 }
 
 impl Error {
