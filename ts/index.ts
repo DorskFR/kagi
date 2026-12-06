@@ -14,7 +14,18 @@ export type { RegistrationChallenge } from './generated/RegistrationChallenge';
 export type { RegistrationFinish } from './generated/RegistrationFinish';
 export type { SignInChallenge } from './generated/SignInChallenge';
 export type { SignInFinish } from './generated/SignInFinish';
+export type { StepUpRequired } from './generated/StepUpRequired';
 export type * from './json';
+export {
+	duration,
+	readStepUp,
+	type StepUp,
+	type StepUpApp,
+	type StepUpOptions,
+	type StepUpOutcome,
+	stepUp,
+	stepUpReason,
+} from './stepup';
 
 export type Parsers = {
 	parseCreationOptionsFromJSON?: (

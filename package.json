@@ -1,7 +1,7 @@
 {
 	"name": "@dorsk/kagi",
-	"version": "0.2.2",
-	"description": "Browser side of kagi: passkey create/get over navigator.credentials, with conditional-UI autofill.",
+	"version": "0.3.0",
+	"description": "Browser side of kagi: passkey create/get over navigator.credentials, conditional-UI autofill, and the step-up app contract.",
 	"license": "MIT",
 	"type": "module",
 	"repository": {
@@ -9,7 +9,8 @@
 		"url": "git+https://github.com/DorskFR/kagi.git"
 	},
 	"exports": {
-		".": "./ts/index.ts"
+		".": "./ts/index.ts",
+		"./contract": "./ts/contract.ts"
 	},
 	"files": [
 		"ts/**/*.ts",
