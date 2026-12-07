@@ -278,6 +278,15 @@ describe('one passkey request at a time', () => {
 		expect((await modal)?.id).toBe('AQI');
 	});
 
+	it('opens the prompt before the first await when nothing else is open', () => {
+		const { env, requests } = scripted();
+		void getPasskey(signIn, {}, env);
+		expect(requests).toHaveLength(1);
+		const other = scripted();
+		void createPasskey(creation, {}, other.env);
+		expect(other.requests).toHaveLength(1);
+	});
+
 	it('waits at most a second for an aborted request that never settles', async () => {
 		vi.useFakeTimers();
 		try {
