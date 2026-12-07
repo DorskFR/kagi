@@ -11,6 +11,7 @@ import {
 	passkeysSupported,
 	type RequestOptionsJSON,
 	requestOptions,
+	startAutofill,
 } from './index';
 
 const creation: CreationOptionsJSON = {
@@ -208,9 +209,10 @@ describe('getPasskey', () => {
 			{ signal: controller.signal },
 			{ credentials: { create: vi.fn(), get } },
 		);
+		await vi.waitFor(() => expect(get).toHaveBeenCalledOnce());
 		expect(get.mock.calls[0]?.[0].mediation).toBe('conditional');
-		expect(get.mock.calls[0]?.[0].signal).toBe(controller.signal);
 		controller.abort();
+		expect(get.mock.calls[0]?.[0].signal?.aborted).toBe(true);
 		expect(await pending).toBeNull();
 	});
 
@@ -222,6 +224,189 @@ describe('getPasskey', () => {
 		});
 		const env: Authenticator = { credentials: { create: vi.fn(), get } };
 		await expect(getPasskey(signIn, { signal: controller.signal }, env)).rejects.toThrow();
+	});
+});
+
+function deferred<T>() {
+	let resolve: (value: T) => void = () => {};
+	let reject: (e: unknown) => void = () => {};
+	const promise = new Promise<T>((yes, no) => {
+		resolve = yes;
+		reject = no;
+	});
+	return { promise, resolve, reject };
+}
+
+/** An authenticator whose requests settle only when the test says so. */
+function scripted() {
+	const requests: {
+		options: CredentialRequestOptions | CredentialCreationOptions;
+		answer: ReturnType<typeof deferred<Credential | null>>;
+	}[] = [];
+	const request = (options: CredentialRequestOptions | CredentialCreationOptions) => {
+		const answer = deferred<Credential | null>();
+		requests.push({ options, answer });
+		return answer.promise;
+	};
+	const get = vi.fn(request);
+	const create = vi.fn(request);
+	const settleAborted = (i: number) =>
+		requests[i]?.answer.reject(new DOMException('aborted', 'AbortError'));
+	return { env: { credentials: { create, get } } as Authenticator, requests, settleAborted };
+}
+
+const assertion = fakeCredential({
+	clientDataJSON: raw(1),
+	authenticatorData: raw(2),
+	signature: raw(3),
+});
+
+describe('one passkey request at a time', () => {
+	it('opens a modal sign-in only once the aborted autofill request settles', async () => {
+		const { env, requests, settleAborted } = scripted();
+		const picking = getPasskey(autofill, {}, env);
+		await vi.waitFor(() => expect(requests).toHaveLength(1));
+		const modal = getPasskey(signIn, {}, env);
+		expect(requests[0]?.options.signal?.aborted).toBe(true);
+		await Promise.resolve();
+		expect(requests).toHaveLength(1);
+		settleAborted(0);
+		expect(await picking).toBeNull();
+		await vi.waitFor(() => expect(requests).toHaveLength(2));
+		expect(requests[1]?.options).not.toHaveProperty('mediation');
+		requests[1]?.answer.resolve(assertion);
+		expect((await modal)?.id).toBe('AQI');
+	});
+
+	it('waits at most a second for an aborted request that never settles', async () => {
+		vi.useFakeTimers();
+		try {
+			const { env, requests } = scripted();
+			void getPasskey(autofill, {}, env);
+			await vi.waitFor(() => expect(requests).toHaveLength(1));
+			void getPasskey(signIn, {}, env);
+			await vi.advanceTimersByTimeAsync(999);
+			expect(requests).toHaveLength(1);
+			await vi.advanceTimersByTimeAsync(1);
+			expect(requests).toHaveLength(2);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('withdraws autofill before a registration too', async () => {
+		const { env, requests, settleAborted } = scripted();
+		const picking = getPasskey(autofill, {}, env);
+		await vi.waitFor(() => expect(requests).toHaveLength(1));
+		void createPasskey(creation, {}, env);
+		expect(requests[0]?.options.signal?.aborted).toBe(true);
+		settleAborted(0);
+		expect(await picking).toBeNull();
+		await vi.waitFor(() => expect(requests).toHaveLength(2));
+		expect(requests[1]?.options).toHaveProperty('publicKey.rp');
+	});
+
+	it('gives way to an open modal sign-in that succeeds', async () => {
+		const { env, requests } = scripted();
+		const modal = getPasskey(signIn, {}, env);
+		await vi.waitFor(() => expect(requests).toHaveLength(1));
+		const picking = getPasskey(autofill, {}, env);
+		requests[0]?.answer.resolve(assertion);
+		await modal;
+		expect(await picking).toBeNull();
+		expect(requests).toHaveLength(1);
+	});
+
+	it('offers autofill once a modal sign-in fails', async () => {
+		const { env, requests } = scripted();
+		const modal = getPasskey(signIn, {}, env);
+		await vi.waitFor(() => expect(requests).toHaveLength(1));
+		void getPasskey(autofill, {}, env);
+		requests[0]?.answer.reject(new DOMException('no', 'NotAllowedError'));
+		await expect(modal).rejects.toThrow();
+		await vi.waitFor(() => expect(requests).toHaveLength(2));
+		expect(requests[1]?.options).toHaveProperty('mediation', 'conditional');
+	});
+
+	it('replaces an autofill request with a newer one', async () => {
+		const { env, requests, settleAborted } = scripted();
+		const first = getPasskey(autofill, {}, env);
+		await vi.waitFor(() => expect(requests).toHaveLength(1));
+		void getPasskey(autofill, {}, env);
+		expect(requests[0]?.options.signal?.aborted).toBe(true);
+		settleAborted(0);
+		expect(await first).toBeNull();
+		await vi.waitFor(() => expect(requests).toHaveLength(2));
+	});
+});
+
+describe('startAutofill', () => {
+	const supported = { isConditionalMediationAvailable: async () => true };
+	const challenge = { ceremony: 'c1', options: { publicKey: autofill.publicKey } };
+
+	it('asks for conditional mediation and finishes with the picked passkey', async () => {
+		const { env, requests } = scripted();
+		const finish = vi.fn(async () => {});
+		const failed = vi.fn();
+		startAutofill(async () => challenge, finish, failed, { ...env, parsers: supported });
+		await vi.waitFor(() => expect(requests).toHaveLength(1));
+		expect(requests[0]?.options).toHaveProperty('mediation', 'conditional');
+		requests[0]?.answer.resolve(assertion);
+		await vi.waitFor(() => expect(finish).toHaveBeenCalledOnce());
+		expect(finish.mock.calls[0]).toMatchObject([challenge, { id: 'AQI' }]);
+		expect(failed).not.toHaveBeenCalled();
+	});
+
+	it('stops quietly', async () => {
+		const { env, requests, settleAborted } = scripted();
+		const finish = vi.fn(async () => {});
+		const failed = vi.fn();
+		const stop = startAutofill(async () => challenge, finish, failed, {
+			...env,
+			parsers: supported,
+		});
+		await vi.waitFor(() => expect(requests).toHaveLength(1));
+		stop();
+		stop();
+		expect(requests[0]?.options.signal?.aborted).toBe(true);
+		settleAborted(0);
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(finish).not.toHaveBeenCalled();
+		expect(failed).not.toHaveBeenCalled();
+	});
+
+	it('hands over to a modal sign-in without a stop', async () => {
+		const { env, requests, settleAborted } = scripted();
+		const finish = vi.fn(async () => {});
+		const failed = vi.fn();
+		const withAutofill = { ...env, parsers: supported };
+		startAutofill(async () => challenge, finish, failed, withAutofill);
+		await vi.waitFor(() => expect(requests).toHaveLength(1));
+		const modal = getPasskey(signIn, {}, withAutofill);
+		settleAborted(0);
+		await vi.waitFor(() => expect(requests).toHaveLength(2));
+		requests[1]?.answer.resolve(assertion);
+		expect((await modal)?.id).toBe('AQI');
+		expect(finish).not.toHaveBeenCalled();
+		expect(failed).not.toHaveBeenCalled();
+	});
+
+	it('reports a failure, and does nothing where autofill is missing', async () => {
+		const failed = vi.fn();
+		const { env } = scripted();
+		startAutofill(
+			async () => {
+				throw new Error('start failed');
+			},
+			vi.fn(),
+			failed,
+			{ ...env, parsers: supported },
+		);
+		await vi.waitFor(() => expect(failed).toHaveBeenCalledWith(new Error('start failed')));
+		const start = vi.fn(async () => challenge);
+		startAutofill(start, vi.fn(), vi.fn(), env);
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(start).not.toHaveBeenCalled();
 	});
 });
 

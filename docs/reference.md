@@ -117,6 +117,13 @@ Rules no type can hold:
   and throws to stop when it changed.
 - Words come from the app; `stepUpReason` and `duration` are there to reuse.
 
+### Browser: passkey requests
+
+- Every passkey request goes through kagi (`getPasskey`, `createPasskey`, `startAutofill`), never
+  `navigator.credentials` directly: kagi keeps one request at a time.
+- Autofill runs through `startAutofill`, stopped when the page leaves. Offer it again after a
+  failed button sign-in, never after one that succeeded.
+
 ### Contract tests
 
 ```ts
@@ -190,7 +197,7 @@ Its methods are plain `async fn`s; the futures kagi returns are `Send`.
 ## Browser
 
 ```ts
-import { autofillSupported, createPasskey, getPasskey, type SignInChallenge } from '@dorsk/kagi';
+import { getPasskey, type SignInChallenge, startAutofill } from '@dorsk/kagi';
 
 const start: SignInChallenge = await (await fetch('/auth/passkey/start', { method: 'POST' })).json();
 const credential = await getPasskey(start.options);
@@ -200,20 +207,25 @@ await fetch('/auth/passkey/finish', {
 });
 
 // Autofill: needs `autocomplete="username webauthn"` on the name input.
-if (await autofillSupported()) {
-	const conditional: SignInChallenge = await (
-		await fetch('/auth/passkey/autofill', { method: 'POST' })
-	).json();
-	const controller = new AbortController();
-	const picked = await getPasskey(conditional.options, { signal: controller.signal });
-	// `picked` is null once `controller.abort()` hands over to a username-first sign-in.
-}
+const stopAutofill = startAutofill(
+	async (): Promise<SignInChallenge> =>
+		(await fetch('/auth/passkey/autofill', { method: 'POST' })).json(),
+	(challenge, credential) => finishSignIn(challenge.ceremony, credential),
+	(e) => showError(e),
+);
+// Call `stopAutofill()` when the page leaves. A button sign-in needs no stop.
 ```
 
 The helpers use the browser's `PublicKeyCredential.parse*FromJSON` and `toJSON` when present and
 fall back to their own base64url code. `ts/generated` holds the wire types (`RegistrationChallenge`,
 `SignInChallenge`, `RegistrationFinish`, `SignInFinish`, `StepUpRequired`) generated from the Rust
 side by ts-rs. Guarded actions go through `stepUp` (see the App contract).
+
+Passkey requests take turns on one page. `getPasskey` and `createPasskey` withdraw an open
+autofill request and wait for it to settle, at most a second, before the prompt opens: a prompt
+opened while the browser still tears down the autofill request can be lost (Firefox on Android),
+leaving the button spinning. An autofill request waits for an open prompt and gives way when it
+succeeds.
 
 ## Development
 
