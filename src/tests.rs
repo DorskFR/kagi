@@ -262,7 +262,13 @@ async fn a_registration_is_bound_and_a_bad_attestation_is_rejected() {
 		.await
 		.unwrap();
 	let bad = kagi.finish_registration(&store, &register.ceremony, "session-a", &att, "x");
-	assert!(matches!(bad.await, Err(Error::Rejected { name: None })));
+	assert!(matches!(
+		bad.await,
+		Err(Error::Rejected {
+			name: None,
+			reason: Refusal::Webauthn(_)
+		})
+	));
 	assert!(store.rows.lock().unwrap().is_empty());
 }
 
@@ -367,7 +373,13 @@ async fn a_grant_enrols_an_identifier_and_a_passkey_without_a_password() {
 		.await
 		.unwrap();
 	let bad = kagi.finish_enrolment(&store, &enrol.ceremony, "invite-7", &att);
-	assert!(matches!(bad.await, Err(Error::Rejected { name: None })));
+	assert!(matches!(
+		bad.await,
+		Err(Error::Rejected {
+			name: None,
+			reason: Refusal::Webauthn(_)
+		})
+	));
 }
 
 #[tokio::test]
@@ -396,7 +408,13 @@ async fn a_registration_carries_its_data_from_start_to_finish() {
 		.await
 		.unwrap();
 	let bad = kagi.finish_carried_registration(&store, &carried.ceremony, "s", &att);
-	assert!(matches!(bad.await, Err(Error::Rejected { name: None })));
+	assert!(matches!(
+		bad.await,
+		Err(Error::Rejected {
+			name: None,
+			reason: Refusal::Webauthn(_)
+		})
+	));
 
 	let grant = Proof::Grant {
 		grant: "invite-3".into(),
@@ -526,7 +544,9 @@ async fn unknown_names_and_names_without_passkeys_get_the_same_stable_decoy() {
 	let decoy = kagi
 		.finish_sign_in(&store, &unknown.ceremony, &assertion(&[1; 20], None))
 		.await;
-	assert!(matches!(decoy, Err(Error::Rejected { name: Some(name) }) if name == "paul"));
+	assert!(
+		matches!(decoy, Err(Error::Rejected { name: Some(name), reason: Refusal::NoAccount }) if name == "paul")
+	);
 }
 
 #[tokio::test]
@@ -603,19 +623,50 @@ async fn a_discoverable_answer_must_name_the_owner_of_its_credential() {
 	let refused = kagi
 		.finish_sign_in(&store, &start.ceremony, &someone_else)
 		.await;
-	assert!(matches!(refused, Err(Error::Rejected { name: None })));
+	assert!(matches!(
+		refused,
+		Err(Error::Rejected {
+			name: None,
+			reason: Refusal::OtherUser
+		})
+	));
 	assert!(!kagi.ceremonies().holds(&start.ceremony));
 
 	let start = kagi.start_discoverable(home(), true).await.unwrap();
 	let unknown = assertion(&[5; 20], Some(store.user_handle(&1)));
 	let refused = kagi.finish_sign_in(&store, &start.ceremony, &unknown).await;
-	assert!(matches!(refused, Err(Error::Rejected { name: None })));
+	assert!(matches!(
+		refused,
+		Err(Error::Rejected {
+			name: None,
+			reason: Refusal::UnknownCredential
+		})
+	));
 
 	let start = kagi.start_discoverable(home(), true).await.unwrap();
 	let forged = assertion(&[1; 20], Some(store.user_handle(&1)));
 	let refused = kagi.finish_sign_in(&store, &start.ceremony, &forged).await;
-	assert!(matches!(refused, Err(Error::Rejected { name: None })));
+	assert!(matches!(
+		refused,
+		Err(Error::Rejected {
+			name: None,
+			reason: Refusal::Webauthn(_)
+		})
+	));
 	assert_eq!(store.updates.load(Ordering::SeqCst), 0);
+
+	let start = kagi.start_discoverable(home(), true).await.unwrap();
+	let anonymous = assertion(&[1; 20], None);
+	let refused = kagi
+		.finish_sign_in(&store, &start.ceremony, &anonymous)
+		.await;
+	assert!(matches!(
+		refused,
+		Err(Error::Rejected {
+			name: None,
+			reason: Refusal::NoHandle
+		})
+	));
 }
 
 fn result(credential: &[u8], counter: u32, backup_state: bool) -> AuthenticationResult {
@@ -667,7 +718,13 @@ async fn a_sign_in_writes_the_counter_and_backup_flags_back() {
 	assert_eq!(store.counter(1), 8);
 
 	let other = write_back(&store, stored(), &result(&[2; 20], 9, true)).await;
-	assert!(matches!(other, Err(Error::Rejected { .. })));
+	assert!(matches!(
+		other,
+		Err(Error::Rejected {
+			reason: Refusal::UnknownCredential,
+			..
+		})
+	));
 	assert_eq!(store.updates.load(Ordering::SeqCst), 2);
 }
 
@@ -766,12 +823,23 @@ fn a_counter_that_goes_backwards_is_its_own_refusal() {
 	use crate::kagi::refused;
 	use webauthn_rs::prelude::WebauthnError;
 	let cloned = refused(
-		&WebauthnError::CredentialPossibleCompromise,
+		WebauthnError::CredentialPossibleCompromise,
 		Some("jeanne".into()),
 	);
 	assert!(matches!(cloned, Error::Cloned { name: Some(name) } if name == "jeanne"));
-	let bad = refused(&WebauthnError::InvalidRPIDHash, None);
-	assert!(matches!(bad, Error::Rejected { name: None }));
+	let bad = refused(WebauthnError::InvalidRPIDHash, None);
+	assert_eq!(
+		bad.to_string(),
+		"the passkey was not accepted",
+		"the reason stays inside"
+	);
+	assert!(matches!(
+		bad,
+		Error::Rejected {
+			name: None,
+			reason: Refusal::Webauthn(WebauthnError::InvalidRPIDHash)
+		}
+	));
 }
 
 #[cfg(feature = "serde")]
@@ -851,18 +919,30 @@ mod shared_store {
 
 		let answer = assertion(&[1; 20], None);
 		let named = kagi.finish_sign_in(&store, &named.ceremony, &answer).await;
-		assert!(matches!(named, Err(Error::Rejected { name: Some(name) }) if name == "jeanne"));
+		assert!(matches!(named, Err(Error::Rejected { name: Some(name), .. }) if name == "jeanne"));
 		let decoy = kagi.finish_sign_in(&store, &decoy.ceremony, &answer).await;
-		assert!(matches!(decoy, Err(Error::Rejected { name: Some(name) }) if name == "paul"));
+		assert!(matches!(decoy, Err(Error::Rejected { name: Some(name), .. }) if name == "paul"));
 		let answer = assertion(&[1; 20], Some(store.user_handle(&1)));
 		let discoverable = kagi
 			.finish_sign_in(&store, &discoverable.ceremony, &answer)
 			.await;
-		assert!(matches!(discoverable, Err(Error::Rejected { name: None })));
+		assert!(matches!(
+			discoverable,
+			Err(Error::Rejected {
+				name: None,
+				reason: Refusal::Webauthn(_)
+			})
+		));
 		let other = kagi.finish_registration(&store, &register.ceremony, "t", &att, "x");
 		assert!(matches!(other.await, Err(Error::Binding)));
 		let bad = kagi.finish_enrolment(&store, &enrol.ceremony, "g", &att);
-		assert!(matches!(bad.await, Err(Error::Rejected { name: None })));
+		assert!(matches!(
+			bad.await,
+			Err(Error::Rejected {
+				name: None,
+				reason: Refusal::Webauthn(_)
+			})
+		));
 		assert!(kagi.ceremonies().rows.lock().unwrap().is_empty());
 	}
 
@@ -899,7 +979,13 @@ mod shared_store {
 		assert_eq!(older.purpose(), Purpose::Register);
 
 		let bad = kagi.finish_carried_registration(&store, &carried.ceremony, "s", &att);
-		assert!(matches!(bad.await, Err(Error::Rejected { name: None })));
+		assert!(matches!(
+			bad.await,
+			Err(Error::Rejected {
+				name: None,
+				reason: Refusal::Webauthn(_)
+			})
+		));
 	}
 
 	#[test]
