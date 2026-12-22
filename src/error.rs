@@ -21,9 +21,13 @@ pub enum Error {
 	#[error("the passkey ceremony belongs to another session")]
 	Binding,
 	/// The browser's answer did not verify. `name` is the normalised name the sign-in was
-	/// started for, so the app can count the failure against it.
+	/// started for, so the app can count the failure against it. `reason` is for the server's
+	/// log only: sent to a browser it tells which names and passkeys exist.
 	#[error("the passkey was not accepted")]
-	Rejected { name: Option<String> },
+	Rejected {
+		name: Option<String>,
+		reason: Refusal,
+	},
 	/// The passkey verified but its signature counter did not move forward: the key may have
 	/// been cloned. `name` is as for `Rejected`.
 	#[error("the passkey's signature counter went backwards")]
@@ -43,6 +47,23 @@ pub enum Error {
 	Internal(String),
 	#[error("webauthn: {0}")]
 	Webauthn(#[from] WebauthnError),
+}
+
+/// Why an answer was refused. Kept out of `Error`'s message on purpose.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum Refusal {
+	#[error("the answer names no user handle")]
+	NoHandle,
+	#[error("the store does not hold this passkey")]
+	UnknownCredential,
+	#[error("the answer names another user than the passkey's owner")]
+	OtherUser,
+	/// The name has no account or no passkey: the ceremony was a decoy.
+	#[error("the name has no passkey to sign in with")]
+	NoAccount,
+	#[error("webauthn: {0}")]
+	Webauthn(WebauthnError),
 }
 
 impl From<StepUp> for Error {

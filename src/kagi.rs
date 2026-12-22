@@ -12,8 +12,8 @@ use webauthn_rs::prelude::{
 use crate::ceremony::{Step, digest};
 use crate::{
 	Ceremony, CeremonyStore, CredentialStore, Decoys, Error, MemoryCeremonies, PasskeyRole, Proof,
-	Purpose, RegistrationChallenge, Removal, SignInChallenge, StepUp, StoredPasskey, normalize,
-	relying_party,
+	Purpose, Refusal, RegistrationChallenge, Removal, SignInChallenge, StepUp, StoredPasskey,
+	normalize, relying_party,
 };
 
 pub const DEFAULT_STEP_UP: Duration = Duration::from_secs(10 * 60);
@@ -319,7 +319,7 @@ where
 		let passkey = self
 			.webauthn
 			.finish_passkey_registration(credential, &state)
-			.map_err(|_| Error::Rejected { name: None })?;
+			.map_err(|error| rejected(None, Refusal::Webauthn(error)))?;
 		let verified = Verified {
 			user,
 			passkey,
@@ -356,7 +356,7 @@ where
 		let passkey = self
 			.webauthn
 			.finish_passkey_registration(credential, &state)
-			.map_err(|_| Error::Rejected { name: None })?;
+			.map_err(|error| rejected(None, Refusal::Webauthn(error)))?;
 		let verified = Verified {
 			user,
 			passkey,
@@ -448,46 +448,49 @@ where
 				user: Some(user),
 				state: Some(state),
 			} => {
-				let rejected = || Error::Rejected {
-					name: Some(name.clone()),
-				};
+				let unknown = || rejected(Some(name.clone()), Refusal::UnknownCredential);
 				let result = self
 					.webauthn
 					.finish_passkey_authentication(credential, &state)
-					.map_err(|error| refused(&error, Some(name.clone())))?;
+					.map_err(|error| refused(error, Some(name.clone())))?;
 				let stored = store
 					.passkeys(&user)
 					.await
 					.map_err(Error::store)?
 					.into_iter()
 					.find(|stored| stored.passkey.cred_id() == result.cred_id())
-					.ok_or_else(rejected)?;
+					.ok_or_else(unknown)?;
 				write_back(store, stored, &result)
 					.await
 					.map_err(|error| match error {
-						Error::Rejected { .. } => rejected(),
+						Error::Rejected { reason, .. } => rejected(Some(name.clone()), reason),
 						other => other,
 					})
 			}
-			Step::Named { name, .. } => Err(Error::Rejected { name: Some(name) }),
+			Step::Named { name, .. } => Err(rejected(Some(name), Refusal::NoAccount)),
 			Step::Discoverable { state } => {
-				let rejected = || Error::Rejected { name: None };
 				let (handle, id) = self
 					.webauthn
 					.identify_discoverable_authentication(credential)
-					.map_err(|_| rejected())?;
+					.map_err(|error| {
+						let reason = match credential.response.user_handle {
+							None => Refusal::NoHandle,
+							Some(_) => Refusal::Webauthn(error),
+						};
+						rejected(None, reason)
+					})?;
 				let stored = store
 					.find(id)
 					.await
 					.map_err(Error::store)?
-					.ok_or_else(rejected)?;
+					.ok_or_else(|| rejected(None, Refusal::UnknownCredential))?;
 				if store.user_handle(&stored.user) != handle {
-					return Err(rejected());
+					return Err(rejected(None, Refusal::OtherUser));
 				}
 				let result = self
 					.webauthn
 					.finish_discoverable_authentication_v2(credential, state, &stored.passkey)
-					.map_err(|error| refused(&error, None))?;
+					.map_err(|error| refused(error, None))?;
 				write_back(store, stored, &result).await
 			}
 			Step::Register { .. } | Step::Enrol { .. } => Err(Error::Purpose),
@@ -523,11 +526,15 @@ where
 }
 
 /// A signature counter at or below the stored one says two copies of the key exist.
-pub(crate) fn refused(error: &WebauthnError, name: Option<String>) -> Error {
+pub(crate) fn refused(error: WebauthnError, name: Option<String>) -> Error {
 	match error {
 		WebauthnError::CredentialPossibleCompromise => Error::Cloned { name },
-		_ => Error::Rejected { name },
+		other => rejected(name, Refusal::Webauthn(other)),
 	}
+}
+
+fn rejected(name: Option<String>, reason: Refusal) -> Error {
+	Error::Rejected { name, reason }
 }
 
 /// A passkey whose attestation verified, with what its ceremony carried.
@@ -606,7 +613,7 @@ pub(crate) async fn write_back<C: CredentialStore>(
 	let updated = stored
 		.passkey
 		.update_credential(result)
-		.ok_or(Error::Rejected { name: None })?;
+		.ok_or_else(|| rejected(None, Refusal::UnknownCredential))?;
 	if updated {
 		store
 			.update(&stored.id, &stored.passkey)

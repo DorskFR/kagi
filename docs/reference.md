@@ -5,7 +5,7 @@ A shared passkey (WebAuthn) relying-party toolkit: a framework-agnostic Rust cra
 Both ship from this repo and are consumed by git tag:
 
 ```toml
-kagi = { git = "https://github.com/DorskFR/kagi", tag = "v0.3.0" }
+kagi = { git = "https://github.com/DorskFR/kagi", tag = "v0.5.0" }
 ```
 
 ```json
@@ -73,7 +73,7 @@ kagi does the WebAuthn ceremonies and the rules around them. It returns verified
 ## What stays in the app
 
 Sessions and cookies, CSRF and `Origin` checks, user tables, HTTP routes, resolving a typed name to
-a user, rate limiting (count every `Error::Rejected { name }` and `Error::Cloned { name }`: they
+a user, rate limiting (count every `Error::Rejected { name, .. }` and `Error::Cloned { name }`: they
 carry the name the sign-in was started for), keeping `SignedIn::at` on the session it opens, ending
 sessions when a passkey is removed or when the first passkey replaces the password, storing an
 `Enrolment` and consuming its grant in one transaction, and passkey labels and listing.
@@ -91,7 +91,7 @@ holds it to. `@dorsk/kagi/contract` checks the browser wiring.
 | `Error::StepUp(step_up)` from a kagi call or from `recent_sign_in` | answers `StepUpRequired::from(step_up)` (code `step_up_required`, last sign-in, window) in the error body, with a status of its choice |
 | Any action that changes passkeys or sessions | calls `recent_sign_in(session's last human sign-in)` first; never its own window |
 | A sign-in that opens a session | keeps `SignedIn::at` on it; registering a passkey never refreshes it |
-| `Error::Rejected` / `Error::Cloned` | counts it against `name` for rate limiting |
+| `Error::Rejected` / `Error::Cloned` | counts it against `name` for rate limiting, and logs `reason` (`Refusal`); never sends `reason` to the browser |
 | A passkey removed, or the first one replacing the password | ends the sessions it opened |
 
 ### Browser: `StepUpApp`

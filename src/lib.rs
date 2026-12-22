@@ -17,7 +17,7 @@ pub use ceremony::{
 };
 pub use credential::{CredentialStore, Removal, Stored, StoredPasskey, derived_handle};
 pub use decoy::{Decoys, normalize};
-pub use error::{Error, StoreError};
+pub use error::{Error, Refusal, StoreError};
 pub use kagi::{
 	Account, DEFAULT_STEP_UP, Enrolment, Kagi, Registered, Removed, ResidentKey, Settings, SignedIn,
 };

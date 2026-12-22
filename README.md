@@ -31,7 +31,7 @@ Kagi runs the WebAuthn ceremonies and returns verified `(user, passkey)` results
 Both packages are consumed by git tag.
 
 ```toml
-kagi = { git = "https://github.com/DorskFR/kagi", tag = "v0.3.1" }
+kagi = { git = "https://github.com/DorskFR/kagi", tag = "v0.5.0" }
 ```
 
 ```json
