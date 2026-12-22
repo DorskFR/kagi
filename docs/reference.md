@@ -5,7 +5,7 @@ A shared passkey (WebAuthn) relying-party toolkit: a framework-agnostic Rust cra
 Both ship from this repo and are consumed by git tag:
 
 ```toml
-kagi = { git = "https://github.com/DorskFR/kagi", tag = "v0.5.0" }
+kagi = { git = "https://github.com/DorskFR/kagi", tag = "v0.6.0" }
 ```
 
 ```json
@@ -18,7 +18,9 @@ kagi does the WebAuthn ceremonies and the rules around them. It returns verified
 ## Rules kagi enforces
 
 - **Relying party from one public URL.** The URL is the only origin and its host the RP id, or
-  `Settings::rp_id` when that names a parent domain of the host. Paths, queries, fragments,
+  `Settings::rp_id` when that names a parent domain of the host. Android apps are the one
+  addition: they sign with `android:apk-key-hash:<hash>`, accepted only for the certificates in
+  `Settings::android_apps` (none by default), compared exactly. Paths, queries, fragments,
   credentials, IP literals and plain http outside `localhost` are refused.
 - **Ceremonies** (`CeremonyStore`, in-memory `MemoryCeremonies`):
   - ids are 32 random bytes and only their SHA-256 is stored;

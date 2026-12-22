@@ -948,7 +948,7 @@ mod shared_store {
 
 	#[tokio::test]
 	async fn a_real_passkey_signs_in_through_serialized_ceremonies() {
-		register_then_sign_in(&shared()).await;
+		register_then_sign_in(&shared(), soft::SoftKey::new()).await;
 	}
 
 	#[tokio::test]
@@ -1017,6 +1017,7 @@ mod soft {
 		key: SigningKey,
 		id: Vec<u8>,
 		handle: Option<Vec<u8>>,
+		origin: String,
 	}
 
 	impl SoftKey {
@@ -1025,6 +1026,14 @@ mod soft {
 				key: SigningKey::from_slice(&[0x42; 32]).unwrap(),
 				id: vec![0xd9; 16],
 				handle: None,
+				origin: url().origin().ascii_serialization(),
+			}
+		}
+
+		pub fn at(origin: &str) -> Self {
+			Self {
+				origin: origin.to_owned(),
+				..Self::new()
 			}
 		}
 
@@ -1036,14 +1045,18 @@ mod soft {
 			Sha256::digest(rp.as_bytes()).to_vec()
 		}
 
-		fn client_data(kind: &str, options: &Value) -> Vec<u8> {
+		fn client_data(&self, kind: &str, options: &Value) -> Vec<u8> {
 			serde_json::to_vec(&json!({
 				"type": kind,
 				"challenge": options["challenge"],
-				"origin": url().origin().ascii_serialization(),
+				"origin": self.origin,
 				"crossOrigin": false,
 			}))
 			.unwrap()
+		}
+
+		pub fn move_to(&mut self, origin: &str) {
+			self.origin = origin.to_owned();
 		}
 
 		pub fn register(&mut self, options: &Value) -> RegisterPublicKeyCredential {
@@ -1087,7 +1100,7 @@ mod soft {
 				"type": "public-key",
 				"response": {
 					"attestationObject": b64(&serde_cbor_2::to_vec(&object).unwrap()),
-					"clientDataJSON": b64(&Self::client_data("webauthn.create", options)),
+					"clientDataJSON": b64(&self.client_data("webauthn.create", options)),
 					"transports": ["internal", "hybrid"],
 				},
 				"clientExtensionResults": { "credProps": { "rk": true } },
@@ -1100,7 +1113,7 @@ mod soft {
 			let mut auth = Self::rp_hash(options);
 			auth.push(FLAGS);
 			auth.extend(0u32.to_be_bytes());
-			let client = Self::client_data("webauthn.get", options);
+			let client = self.client_data("webauthn.get", options);
 			let mut signed = auth.clone();
 			signed.extend(Sha256::digest(&client));
 			let signature: DerSignature = self.key.sign(&signed);
@@ -1121,9 +1134,9 @@ mod soft {
 	}
 }
 
-async fn register_then_sign_in<S: CeremonyStore<u32>>(kagi: &Kagi<u32, S>) {
+async fn register_then_sign_in<S: CeremonyStore<u32>>(kagi: &Kagi<u32, S>, key: soft::SoftKey) {
 	let store = Credentials::default();
-	let mut key = soft::SoftKey::new();
+	let mut key = key;
 	let challenge = kagi
 		.start_registration(&store, account(1), fresh(), "s", home())
 		.await
@@ -1153,7 +1166,87 @@ async fn register_then_sign_in<S: CeremonyStore<u32>>(kagi: &Kagi<u32, S>) {
 
 #[tokio::test]
 async fn a_real_passkey_registers_and_signs_in() {
-	register_then_sign_in(&kagi()).await;
+	register_then_sign_in(&kagi(), soft::SoftKey::new()).await;
+}
+
+const APP: [u8; 32] = [0xa7; 32];
+
+fn kagi_for_app() -> Kagi<u32> {
+	kagi_with(&KEY, |settings| settings.android_apps = &[APP])
+}
+
+#[tokio::test]
+async fn an_allowed_android_app_registers_and_signs_in_and_so_does_the_site() {
+	register_then_sign_in(&kagi_for_app(), soft::SoftKey::at(&android_origin(&APP))).await;
+	register_then_sign_in(&kagi_for_app(), soft::SoftKey::new()).await;
+}
+
+#[tokio::test]
+async fn every_other_origin_is_refused() {
+	let app = android_origin(&APP);
+	let origins = [
+		android_origin(&[0xa8; 32]),
+		app[..app.len() - 1].to_owned(),
+		format!("{app}A"),
+		format!("{app}="),
+		format!("{app}/"),
+		format!("{app}?x"),
+		format!("{app}#x"),
+		app.to_uppercase(),
+		app.replace("apk-key-hash", "apk-key-hash-sha256"),
+		app.replace("android:", "ios:"),
+		"https://app.kagi.example".to_owned(),
+		"https://kagi.example:8443".to_owned(),
+		"https://kagi.example.test".to_owned(),
+		"http://kagi.example".to_owned(),
+	];
+	for origin in origins {
+		refuses(&kagi_for_app(), &origin).await;
+	}
+	refuses(&kagi(), &app).await;
+}
+
+/// A passkey of the site, answered from `origin`, both named and usernameless, and a new one.
+async fn refuses(kagi: &Kagi<u32>, origin: &str) {
+	let store = Credentials::default();
+	let mut key = soft::SoftKey::new();
+	let start = || kagi.start_registration(&store, account(1), fresh(), "s", home());
+	let foreign = start().await.unwrap();
+	let credential =
+		soft::SoftKey::at(origin).register(&serde_json::to_value(&foreign.options).unwrap());
+	let result = kagi
+		.finish_registration(&store, &foreign.ceremony, "s", &credential, "soft")
+		.await;
+	assert!(wrong_origin(&result), "{origin}: {result:?}");
+
+	let challenge = start().await.unwrap();
+	let credential = key.register(&serde_json::to_value(&challenge.options).unwrap());
+	kagi.finish_registration(&store, &challenge.ceremony, "s", &credential, "soft")
+		.await
+		.unwrap();
+	key.move_to(origin);
+	let named = kagi
+		.start_sign_in(&store, "jeanne", Some(&1), home())
+		.await
+		.unwrap();
+	let usernameless = kagi.start_discoverable(home(), false).await.unwrap();
+	for challenge in [named, usernameless] {
+		let answer = key.sign(&serde_json::to_value(&challenge.options).unwrap());
+		let result = kagi
+			.finish_sign_in(&store, &challenge.ceremony, &answer)
+			.await;
+		assert!(wrong_origin(&result), "{origin}: {result:?}");
+	}
+}
+
+fn wrong_origin<T>(result: &Result<T, Error>) -> bool {
+	matches!(
+		result,
+		Err(Error::Rejected {
+			reason: Refusal::Webauthn(webauthn_rs::prelude::WebauthnError::InvalidRPOrigin),
+			..
+		})
+	)
 }
 
 #[cfg(feature = "serde")]
