@@ -1,3 +1,5 @@
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use webauthn_rs::prelude::Url;
 use webauthn_rs::{Webauthn, WebauthnBuilder};
 
@@ -7,6 +9,24 @@ use crate::Error;
 /// `rp_id` names a parent domain of that host. Plain http is accepted for `localhost` only, the
 /// one insecure context browsers allow.
 pub fn relying_party(url: &Url, rp_id: Option<&str>, rp_name: &str) -> Result<Webauthn, Error> {
+	with_android_apps(url, rp_id, rp_name, &[])
+}
+
+/// The origin Android gives the passkeys of an app: the SHA-256 of its signing certificate, not
+/// a web address.
+pub fn android_origin(certificate_sha256: &[u8; 32]) -> String {
+	format!(
+		"android:apk-key-hash:{}",
+		URL_SAFE_NO_PAD.encode(certificate_sha256)
+	)
+}
+
+pub(crate) fn with_android_apps(
+	url: &Url,
+	rp_id: Option<&str>,
+	rp_name: &str,
+	android_apps: &[[u8; 32]],
+) -> Result<Webauthn, Error> {
 	let refuse = |why: &str| Err(Error::Config(format!("{url}: {why}")));
 	if !matches!(url.scheme(), "https" | "http") {
 		return refuse("the public URL must be http or https");
@@ -34,12 +54,25 @@ pub fn relying_party(url: &Url, rp_id: Option<&str>, rp_name: &str) -> Result<We
 			"{rp_id}: the RP id must be the host of {url} or a parent domain of it"
 		)));
 	}
-	Ok(WebauthnBuilder::new(rp_id, url)?.rp_name(rp_name).build()?)
+	let mut builder = WebauthnBuilder::new(rp_id, url)?.rp_name(rp_name);
+	for certificate in android_apps {
+		let origin = Url::parse(&android_origin(certificate)).map_err(Error::internal)?;
+		builder = builder.append_allowed_origin(&origin);
+	}
+	Ok(builder.build()?)
 }
 
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn an_android_origin_is_the_unpadded_base64url_hash() {
+		assert_eq!(
+			android_origin(&[0xfb; 32]),
+			"android:apk-key-hash:-_v7-_v7-_v7-_v7-_v7-_v7-_v7-_v7-_v7-_v7-_s"
+		);
+	}
 
 	#[test]
 	fn the_relying_party_is_the_origin_of_the_public_url() {

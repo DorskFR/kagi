@@ -10,10 +10,11 @@ use webauthn_rs::prelude::{
 };
 
 use crate::ceremony::{Step, digest};
+use crate::rp::with_android_apps;
 use crate::{
 	Ceremony, CeremonyStore, CredentialStore, Decoys, Error, MemoryCeremonies, PasskeyRole, Proof,
 	Purpose, Refusal, RegistrationChallenge, Removal, SignInChallenge, StepUp, StoredPasskey,
-	normalize, relying_party,
+	normalize,
 };
 
 pub const DEFAULT_STEP_UP: Duration = Duration::from_secs(10 * 60);
@@ -57,6 +58,10 @@ pub struct Settings<'a> {
 	pub decoy_key: &'a [u8],
 	pub step_up: Duration,
 	pub resident_key: ResidentKey,
+	/// SHA-256 of the signing certificate of each Android app that may use the site's
+	/// passkeys. None by default. The site must also name the app in
+	/// `/.well-known/assetlinks.json`, or Android offers it no passkey.
+	pub android_apps: &'a [[u8; 32]],
 }
 
 impl<'a> Settings<'a> {
@@ -68,6 +73,7 @@ impl<'a> Settings<'a> {
 			decoy_key,
 			step_up: DEFAULT_STEP_UP,
 			resident_key: ResidentKey::Preferred,
+			android_apps: &[],
 		}
 	}
 }
@@ -140,7 +146,12 @@ where
 {
 	pub fn new(settings: Settings<'_>, ceremonies: S) -> Result<Self, Error> {
 		Ok(Self {
-			webauthn: relying_party(settings.url, settings.rp_id, settings.rp_name)?,
+			webauthn: with_android_apps(
+				settings.url,
+				settings.rp_id,
+				settings.rp_name,
+				settings.android_apps,
+			)?,
 			decoys: Decoys::new(settings.decoy_key)?,
 			ceremonies,
 			step_up: settings.step_up,

@@ -22,7 +22,7 @@ pub use kagi::{
 	Account, DEFAULT_STEP_UP, Enrolment, Kagi, Registered, Removed, ResidentKey, Settings, SignedIn,
 };
 pub use policy::{PasskeyRole, Proof, StepUp};
-pub use rp::relying_party;
+pub use rp::{android_origin, relying_party};
 pub use wire::{
 	RegistrationChallenge, RegistrationFinish, STEP_UP_CODE, SignInChallenge, SignInFinish,
 	StepUpRequired,
