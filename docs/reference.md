@@ -214,6 +214,8 @@ fn passkeys_for(setting: &str, url: &Url, key: &[u8]) -> Result<(), String> {
 
 `apksigner verify --print-certs app.apk` prints the fingerprint. Answer 404 when the setting names no app. The body also lets a named app open the site's links.
 
+kagi checks the certificate only, because that is all Android puts in the origin: every app signed with a listed key passes. The package name counts for Android alone. Apps that must be kept apart need a key each.
+
 ## Browser
 
 ```ts
