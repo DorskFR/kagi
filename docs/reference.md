@@ -196,6 +196,26 @@ async fn flows<C: CredentialStore<User = u64>>(
 were registered with, or use `derived_handle`), `passkeys`, `find`, `add`, `update`, `remove`.
 Its methods are plain `async fn`s; the futures kagi returns are `Send`.
 
+### Android apps
+
+One setting names the apps, for both halves of what Android wants:
+
+```rust
+use kagi::{Settings, Url, asset_links, parse_android_apps};
+
+fn passkeys_for(setting: &str, url: &Url, key: &[u8]) -> Result<(), String> {
+	let apps = parse_android_apps(setting)?; // package=fingerprint, comma-separated
+	let certificates: Vec<_> = apps.iter().map(|app| *app.certificate()).collect();
+	let settings = Settings { android_apps: &certificates, ..Settings::new(url, "app", key) };
+	let body = asset_links(&apps); // GET /.well-known/assetlinks.json, without a login
+	Ok(())
+}
+```
+
+`apksigner verify --print-certs app.apk` prints the fingerprint. Answer 404 when the setting names no app. The body also lets a named app open the site's links.
+
+kagi checks the certificate only, because that is all Android puts in the origin: every app signed with a listed key passes. The package name counts for Android alone. Apps that must be kept apart need a key each.
+
 ## Browser
 
 ```ts

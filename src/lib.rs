@@ -1,5 +1,6 @@
 #![doc = include_str!("../docs/reference.md")]
 
+mod android;
 mod ceremony;
 mod credential;
 mod decoy;
@@ -12,6 +13,7 @@ mod wire;
 #[cfg(test)]
 mod tests;
 
+pub use android::{AndroidApp, asset_links, parse_android_apps};
 pub use ceremony::{
 	Ceremony, CeremonyStore, Limits, MemoryCeremonies, Purpose, ceremony_id, ceremony_key, network,
 };
