@@ -10,7 +10,7 @@ This project follows kihon (`~/Documents/kihon`, from `github.com/DorskFR/kihon`
 - Stack: Rust 2024 on webauthn-rs `=0.6.2` (`conditional-ui`), framework-agnostic. Browser
   helper over `navigator.credentials`, zero runtime dependencies. `ts/generated` is written by
   ts-rs during `cargo test` and committed.
-- Commands: `make lint`, `make test`, `make fmt`. Cargo runs under
+- Commands: `make lint`, `make test`, `make gate` (both), `make fmt`. Cargo runs under
   `flock ~/.cache/kagi-build.lock`; use the Makefile targets or the same `flock` prefix.
 - Deploy: none. A release is a signed `vX.Y.Z` tag plus a GitHub release; consumers bump the tag.
 - Tracker: YouTrack `KAGI`.
