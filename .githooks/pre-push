@@ -1,5 +1,2 @@
 #!/bin/sh
-set -eu
-cd "$(git rev-parse --show-toplevel)"
-make lint
-make test
+exec $(command -v gate-once && echo --pushed --) make --no-print-directory gate/all
