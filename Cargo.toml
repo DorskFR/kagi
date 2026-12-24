@@ -1,6 +1,6 @@
 [package]
 name = "kagi"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
 rust-version = "1.94"
 license = "MIT"
@@ -10,10 +10,16 @@ readme = "README.md"
 publish = false
 include = ["src/**", "docs/reference.md", "Cargo.toml", "README.md", "LICENSE"]
 
-[lints.rust]
+[lints]
+workspace = true
+
+[workspace]
+members = ["owner"]
+
+[workspace.lints.rust]
 unsafe_code = "deny"
 
-[lints.clippy]
+[workspace.lints.clippy]
 all = { level = "deny", priority = -1 }
 
 [features]

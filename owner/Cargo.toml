@@ -1,0 +1,31 @@
+[package]
+name = "kagi-owner"
+version = "0.8.0"
+edition = "2024"
+rust-version = "1.94"
+license = "MIT"
+description = "Passkey sign-in for an app with one person: routes, sessions and an enrolment link on kagi and axum."
+repository = "https://github.com/DorskFR/kagi"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["json"] }
+base64 = "0.23"
+getrandom = "0.4"
+kagi = { path = ".." }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+tokio = { version = "1", features = ["rt", "sync"] }
+tracing = "0.1"
+
+[dev-dependencies]
+http-body-util = "0.1"
+p256 = { version = "=0.14.0", features = ["ecdsa"] }
+serde_cbor_2 = "=0.13.0"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+tower = { version = "0.5", features = ["util"] }
+ts-rs = "12"
