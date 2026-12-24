@@ -628,7 +628,7 @@ impl Browser {
 	}
 
 	/// As the app sends it: no cookie, no page it comes from.
-	async fn from_app(
+	async fn app_sends(
 		&mut self,
 		method: &str,
 		path: &str,
@@ -648,7 +648,7 @@ impl Browser {
 
 	async fn trade(&mut self, code: &str, verifier: &str) -> (StatusCode, Value) {
 		let body = json!({ "code": code, "verifier": verifier });
-		self.from_app("POST", "/app/finish", None, body).await
+		self.app_sends("POST", "/app/finish", None, body).await
 	}
 
 	async fn app_login(&mut self, name: &str) -> String {
@@ -659,7 +659,9 @@ impl Browser {
 	}
 
 	async fn check(&mut self, login: Option<&str>) -> StatusCode {
-		self.from_app("GET", "/app/check", login, json!({})).await.0
+		self.app_sends("GET", "/app/check", login, json!({}))
+			.await
+			.0
 	}
 }
 
@@ -729,7 +731,7 @@ async fn an_app_can_be_signed_out_from_both_sides_and_goes_with_its_passkey() {
 	assert_eq!(browser.check(Some(&fold)).await, refused);
 	assert_eq!(browser.check(Some(&tablet)).await, StatusCode::NO_CONTENT);
 	browser
-		.from_app("POST", "/app/end", Some(&tablet), json!({}))
+		.app_sends("POST", "/app/end", Some(&tablet), json!({}))
 		.await;
 	assert_eq!(browser.check(Some(&tablet)).await, refused);
 
@@ -787,7 +789,7 @@ async fn a_site_without_an_app_has_none_of_this() {
 async fn only_the_routes_of_the_app_itself_do_without_the_page() {
 	let (mut browser, _) = with_app().await;
 	for path in ["/app/start", "/app/remove", "/remove"] {
-		let (status, _) = browser.from_app("POST", path, None, json!({})).await;
+		let (status, _) = browser.app_sends("POST", path, None, json!({})).await;
 		assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
 	}
 	for challenge in ["short", VERIFIER, ""] {
@@ -806,7 +808,7 @@ async fn a_made_up_login_or_cookie_never_reaches_a_write() {
 	let (mut browser, _) = with_app().await;
 	let login = browser.app_login("Fold").await;
 	*browser.store.meanwhile.lock().unwrap() = Some(Box::new(|_| {}));
-	let end = browser.from_app("POST", "/app/end", Some("made up"), json!({}));
+	let end = browser.app_sends("POST", "/app/end", Some("made up"), json!({}));
 	assert_eq!(end.await.0, StatusCode::NO_CONTENT);
 	browser.cookie = Some("__Host-app_session=made-up".into());
 	let remove = browser.post("/app/remove", json!({ "id": 1 })).await.0;
