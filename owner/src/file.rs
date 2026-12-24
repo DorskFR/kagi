@@ -24,21 +24,28 @@ fn beside(path: &Path, suffix: &str) -> PathBuf {
 	name.into()
 }
 
-/// Opens a file for its owner only. One made by another user, such as root running the command
-/// line, is handed to the user who owns the folder: the app could not read it otherwise.
-fn private(path: &Path, options: &mut OpenOptions) -> Result<File, StoreError> {
+fn private(path: &Path, options: &mut OpenOptions) -> std::io::Result<File> {
 	#[cfg(unix)]
 	{
-		use std::os::unix::fs::{MetadataExt, OpenOptionsExt, fchown};
-		let file = options.write(true).mode(0o600).open(path)?;
-		let folder = folder(path).metadata()?;
-		if file.metadata()?.uid() != folder.uid() {
-			fchown(&file, Some(folder.uid()), Some(folder.gid()))?;
-		}
-		Ok(file)
+		use std::os::unix::fs::OpenOptionsExt;
+		options.mode(0o600);
 	}
-	#[cfg(not(unix))]
-	Ok(options.write(true).open(path)?)
+	options.write(true).open(path)
+}
+
+/// Whether replacing `path` by `next` would take it from another user: root running the command
+/// line would leave a file the app can no longer read.
+fn takes_over(path: &Path, next: &File) -> std::io::Result<bool> {
+	#[cfg(unix)]
+	{
+		use std::os::unix::fs::MetadataExt;
+		match path.metadata() {
+			Ok(held) => return Ok(held.uid() != next.metadata()?.uid()),
+			Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
+			Err(_) => {}
+		}
+	}
+	Ok(false)
 }
 
 fn folder(path: &Path) -> &Path {
@@ -62,6 +69,14 @@ fn save(path: &Path, state: &State) -> Result<(), StoreError> {
 		_ => {}
 	}
 	let mut file = private(&next, OpenOptions::new().create_new(true))?;
+	if takes_over(path, &file)? {
+		std::fs::remove_file(&next)?;
+		return Err(format!(
+			"{} belongs to another user: run this as the app's",
+			path.display()
+		)
+		.into());
+	}
 	file.write_all(&serde_json::to_vec(state)?)?;
 	file.sync_all()?;
 	std::fs::rename(&next, path)?;
