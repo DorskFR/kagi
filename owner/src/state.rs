@@ -11,6 +11,8 @@ pub(crate) const LINK_SECONDS: u64 = 24 * 60 * 60;
 pub(crate) const SESSION_SECONDS: u64 = 30 * 24 * 60 * 60;
 /// However much it is used, a session ends this long after its sign-in.
 pub(crate) const LONGEST_SESSION_SECONDS: u64 = 180 * 24 * 60 * 60;
+/// A login in use is extended once it has lost a day.
+pub(crate) const SLIDE_SECONDS: u64 = 24 * 60 * 60;
 const MAX_SESSIONS: usize = 50;
 
 /// Everything there is to keep, as one small document. The app stores it and never reads into it.
@@ -22,6 +24,20 @@ pub struct State {
 	pub(crate) passkeys: Vec<Held>,
 	pub(crate) sessions: Vec<Session>,
 	pub(crate) link: Option<Link>,
+	pub(crate) last_device: u64,
+	pub(crate) devices: Vec<Device>,
+}
+
+/// An app that signed in through the browser.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct Device {
+	pub id: u64,
+	pub name: String,
+	pub token_sha256: String,
+	pub passkey: u64,
+	pub signed_in_at: u64,
+	pub last_used_at: u64,
+	pub expires_at: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -85,6 +101,8 @@ impl Store for MemoryStore {
 }
 
 impl State {
+	pub(crate) const MAX_DEVICES: usize = 20;
+
 	pub(crate) fn session(&self, token_sha256: &str, now: u64) -> Option<&Session> {
 		self.sessions
 			.iter()
@@ -117,11 +135,12 @@ impl State {
 		true
 	}
 
-	/// Removes a passkey with the sessions it opened.
+	/// Removes a passkey with the sessions and apps it signed in.
 	pub(crate) fn remove(&mut self, passkey: u64) -> bool {
 		let before = self.passkeys.len();
 		self.passkeys.retain(|held| held.id != passkey);
 		self.sessions.retain(|s| s.passkey != passkey);
+		self.devices.retain(|d| d.passkey != passkey);
 		self.passkeys.len() < before
 	}
 }

@@ -14,7 +14,7 @@ use kagi::{Error, RegistrationFinish, SignInFinish, StepUp, StepUpRequired, Stor
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::state::SESSION_SECONDS;
+use crate::state::{SESSION_SECONDS, now};
 use crate::{Owner, Store};
 
 const MAX_BODY: usize = 64 * 1024;
@@ -202,6 +202,25 @@ struct OwnerStatus {
 	signed_in: bool,
 	/// Empty without a session.
 	passkeys: Vec<OwnerPasskey>,
+	/// The apps that signed in through the browser; absent where none can.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	#[cfg_attr(test, ts(optional))]
+	apps: Option<Vec<OwnerApp>>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+struct OwnerApp {
+	#[cfg_attr(test, ts(type = "number"))]
+	id: u64,
+	/// What the device called itself.
+	name: String,
+	#[cfg_attr(test, ts(type = "number"))]
+	signed_in_at: u64,
+	/// To the day.
+	#[cfg_attr(test, ts(type = "number"))]
+	last_used_at: u64,
 }
 
 /// Times are Unix seconds.
@@ -257,7 +276,20 @@ async fn status<S: Store>(
 	let session = hash.and_then(|hash| state.sessions.iter().find(|s| s.token_sha256 == hash));
 	let current = session.map(|session| session.passkey);
 	let passkeys = state.passkeys.iter().filter(|_| current.is_some());
+	let now = now();
+	let apps = app.owner.phones.as_ref().map(|_| {
+		let held = state.devices.iter();
+		held.filter(|d| current.is_some() && d.expires_at > now)
+			.map(|d| OwnerApp {
+				id: d.id,
+				name: d.name.clone(),
+				signed_in_at: d.signed_in_at,
+				last_used_at: d.last_used_at,
+			})
+			.collect()
+	});
 	let body = Json(OwnerStatus {
+		apps,
 		ready: !state.passkeys.is_empty(),
 		signed_in: current.is_some(),
 		passkeys: passkeys
@@ -381,18 +413,97 @@ async fn remove<S: Store>(
 	Ok(StatusCode::NO_CONTENT)
 }
 
+#[derive(Deserialize)]
+struct AppStart {
+	challenge: String,
+	name: String,
+}
+
+#[derive(Deserialize)]
+struct AppFinish {
+	code: String,
+	verifier: String,
+}
+
+fn bearer(headers: &HeaderMap) -> Option<&str> {
+	let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
+	value.strip_prefix("Bearer ")
+}
+
+async fn app_start<S: Store>(
+	Extract(app): Shared<S>,
+	headers: HeaderMap,
+	body: Body<AppStart>,
+) -> Result<Response, Failure> {
+	let Json(AppStart { challenge, name }) = body?;
+	let cookie = app.cookie(&headers);
+	let address = app.owner.start_app(cookie, challenge, &name).await?;
+	Ok(Json(json!({ "address": address })).into_response())
+}
+
+async fn app_finish<S: Store>(
+	Extract(app): Shared<S>,
+	headers: HeaderMap,
+	body: Body<AppFinish>,
+) -> Result<Response, Failure> {
+	let Json(AppFinish { code, verifier }) = body?;
+	let finish = app.owner.finish_app(&code, &verifier);
+	let token = app.attempt(address(&headers), finish).await?;
+	Ok(Json(json!({ "token": token })).into_response())
+}
+
+/// For the proxy in front of the app's files, such as nginx's `auth_request`.
+async fn app_check<S: Store>(
+	Extract(app): Shared<S>,
+	headers: HeaderMap,
+) -> Result<StatusCode, Failure> {
+	let login = bearer(&headers).ok_or(Failure::Refused)?;
+	if app.owner.app_holds(login).await? {
+		Ok(StatusCode::NO_CONTENT)
+	} else {
+		Err(Failure::Refused)
+	}
+}
+
+async fn app_end<S: Store>(
+	Extract(app): Shared<S>,
+	headers: HeaderMap,
+) -> Result<StatusCode, Failure> {
+	app.owner
+		.end_app(bearer(&headers).ok_or(Failure::Refused)?)
+		.await?;
+	Ok(StatusCode::NO_CONTENT)
+}
+
+async fn app_remove<S: Store>(
+	Extract(app): Shared<S>,
+	headers: HeaderMap,
+	body: Body<Chosen>,
+) -> Result<StatusCode, Failure> {
+	app.owner.remove_app(app.cookie(&headers), body?.id).await?;
+	Ok(StatusCode::NO_CONTENT)
+}
+
 fn from_page_of(origin: &str, headers: &HeaderMap) -> bool {
 	let header = |name| headers.get(name).map(HeaderValue::as_bytes);
 	header("origin") == Some(origin.as_bytes())
 		&& header("sec-fetch-site").is_none_or(|site| site == b"same-origin")
 }
 
+/// Called by the app itself. They take a code or a login from the request, never the cookie, so
+/// another site's page gains nothing by calling them.
+const APP_ONLY: [&str; 2] = ["/app/finish", "/app/end"];
+
 /// A browser names the page every POST comes from. `SameSite` alone lets sibling subdomains in.
 async fn same_origin<S: Store>(Extract(app): Shared<S>, request: Request, next: Next) -> Response {
-	if request.method() != Method::GET && !from_page_of(&app.owner.origin, request.headers()) {
-		return (StatusCode::FORBIDDEN, Json(json!({ "error": "origin" }))).into_response();
-	}
-	let mut response = next.run(request).await;
+	let foreign = request.method() != Method::GET
+		&& !APP_ONLY.contains(&request.uri().path())
+		&& !from_page_of(&app.owner.origin, request.headers());
+	let mut response = if foreign {
+		(StatusCode::FORBIDDEN, Json(json!({ "error": "origin" }))).into_response()
+	} else {
+		next.run(request).await
+	};
 	response
 		.headers_mut()
 		.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -418,6 +529,11 @@ impl<S: Store> Owner<S> {
 			.route("/add/start", post(add_start::<S>))
 			.route("/add/finish", post(add_finish::<S>))
 			.route("/remove", post(remove::<S>))
+			.route("/app/start", post(app_start::<S>))
+			.route("/app/finish", post(app_finish::<S>))
+			.route("/app/check", get(app_check::<S>))
+			.route("/app/end", post(app_end::<S>))
+			.route("/app/remove", post(app_remove::<S>))
 			.fallback(not_found)
 			.layer(DefaultBodyLimit::max(MAX_BODY))
 			.layer(middleware::from_fn_with_state(

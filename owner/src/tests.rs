@@ -603,3 +603,216 @@ fn a_bad_name_or_address_is_refused_at_the_start() {
 	let plain = Url::parse("http://app.example").unwrap();
 	assert!(Owner::new("app", &plain, MemoryStore::default()).is_err());
 }
+
+const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+const CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
+
+/// A signed-in browser on a site whose app may sign in.
+async fn with_app() -> (Browser, SoftKey) {
+	let (mut browser, key) = signed_in().await;
+	browser.app = Owner::new("app", &url(), browser.store.clone())
+		.unwrap()
+		.with_app(Url::parse("myapp://signed-in").unwrap())
+		.router();
+	(browser, key)
+}
+
+impl Browser {
+	async fn code(&mut self, name: &str) -> String {
+		let start = json!({ "challenge": CHALLENGE, "name": name });
+		let (status, answer) = self.post("/app/start", start).await;
+		assert_eq!(status, StatusCode::OK);
+		let address = answer["address"].as_str().unwrap();
+		let code = address.strip_prefix("myapp://signed-in?code=").unwrap();
+		code.to_owned()
+	}
+
+	/// As the app sends it: no cookie, no page it comes from.
+	async fn app_sends(
+		&mut self,
+		method: &str,
+		path: &str,
+		login: Option<&str>,
+		body: Value,
+	) -> (StatusCode, Value) {
+		let mut request = Request::builder()
+			.method(method)
+			.uri(format!("/auth/passkey{path}"))
+			.header("content-type", "application/json");
+		if let Some(login) = login {
+			request = request.header("authorization", format!("Bearer {login}"));
+		}
+		self.send(request.body(Body::from(body.to_string())).unwrap())
+			.await
+	}
+
+	async fn trade(&mut self, code: &str, verifier: &str) -> (StatusCode, Value) {
+		let body = json!({ "code": code, "verifier": verifier });
+		self.app_sends("POST", "/app/finish", None, body).await
+	}
+
+	async fn app_login(&mut self, name: &str) -> String {
+		let code = self.code(name).await;
+		let (status, answer) = self.trade(&code, VERIFIER).await;
+		assert_eq!(status, StatusCode::OK);
+		answer["token"].as_str().unwrap().to_owned()
+	}
+
+	async fn check(&mut self, login: Option<&str>) -> StatusCode {
+		self.app_sends("GET", "/app/check", login, json!({}))
+			.await
+			.0
+	}
+}
+
+#[tokio::test]
+async fn an_app_signs_in_with_a_code_that_works_once_and_only_for_it() {
+	let (mut browser, _) = with_app().await;
+	let code = browser.code("Fold").await;
+	let refused = StatusCode::UNAUTHORIZED;
+	assert_eq!(
+		browser.trade(&code, "another app's verifier").await.0,
+		refused
+	);
+	assert_eq!(
+		browser.trade(&code, VERIFIER).await.0,
+		refused,
+		"a wrong try uses the code up"
+	);
+	let code = browser.code("Fold").await;
+	let (status, answer) = browser.trade(&code, VERIFIER).await;
+	assert_eq!(status, StatusCode::OK);
+	assert_eq!(browser.trade(&code, VERIFIER).await.0, refused);
+
+	let login = answer["token"].as_str().unwrap();
+	assert_eq!(browser.check(Some(login)).await, StatusCode::NO_CONTENT);
+	assert_eq!(browser.check(None).await, refused);
+	assert_eq!(browser.check(Some(&code)).await, refused);
+	let state = browser.store.read().await.unwrap();
+	assert!(!serde_json::to_string(&state).unwrap().contains(login));
+}
+
+#[tokio::test]
+async fn a_code_needs_a_recent_sign_in_that_still_holds_when_it_is_used() {
+	let (mut browser, _) = with_app().await;
+	let code = browser.code("Fold").await;
+	browser.post("/logout", json!({})).await;
+	let refused = StatusCode::UNAUTHORIZED;
+	assert_eq!(browser.trade(&code, VERIFIER).await.0, refused);
+
+	let start = json!({ "challenge": CHALLENGE, "name": "Fold" });
+	assert_eq!(browser.post("/app/start", start.clone()).await.0, refused);
+	let (mut browser, _) = with_app().await;
+	browser.wait(601).await;
+	assert_eq!(
+		browser.post("/app/start", start).await.0,
+		StatusCode::FORBIDDEN
+	);
+}
+
+#[tokio::test]
+async fn an_app_can_be_signed_out_from_both_sides_and_goes_with_its_passkey() {
+	let (mut browser, _) = with_app().await;
+	let (fold, tablet) = (
+		browser.app_login("Fold").await,
+		browser.app_login("Tablet").await,
+	);
+	let apps = browser.status().await["apps"].clone();
+	assert_eq!(apps[0]["name"], "Fold");
+	assert_eq!(apps[1]["name"], "Tablet");
+
+	browser.wait(601).await;
+	let id = apps[0]["id"].clone();
+	assert_eq!(
+		browser.post("/app/remove", json!({ "id": id })).await.0,
+		StatusCode::NO_CONTENT
+	);
+	let refused = StatusCode::UNAUTHORIZED;
+	assert_eq!(browser.check(Some(&fold)).await, refused);
+	assert_eq!(browser.check(Some(&tablet)).await, StatusCode::NO_CONTENT);
+	browser
+		.app_sends("POST", "/app/end", Some(&tablet), json!({}))
+		.await;
+	assert_eq!(browser.check(Some(&tablet)).await, refused);
+
+	let (mut browser, _) = with_app().await;
+	let login = browser.app_login("Fold").await;
+	Command::Remove(1).run(&browser.store).await.unwrap();
+	assert_eq!(browser.check(Some(&login)).await, refused);
+}
+
+#[tokio::test]
+async fn an_app_in_use_stays_signed_in_until_the_longest_time() {
+	let (mut browser, _) = with_app().await;
+	let login = browser.app_login("Fold").await;
+	let age = |seconds: u64| {
+		move |state: &mut State| {
+			let device = &mut state.devices[0];
+			device.signed_in_at -= seconds;
+			device.last_used_at -= seconds;
+			device.expires_at -= seconds;
+		}
+	};
+	for _ in 0..8 {
+		browser
+			.store
+			.change(age(SESSION_SECONDS - 60 * 60))
+			.await
+			.unwrap();
+		let holds = browser.check(Some(&login)).await;
+		let device = browser.store.read().await.unwrap().devices[0].clone();
+		if holds == StatusCode::UNAUTHORIZED {
+			assert!(now() - device.signed_in_at >= 179 * 24 * 60 * 60);
+			return;
+		}
+	}
+	panic!("it never ended");
+}
+
+#[tokio::test]
+async fn a_site_without_an_app_has_none_of_this() {
+	let (mut browser, _) = signed_in().await;
+	assert_eq!(browser.status().await.get("apps"), None);
+	let start = json!({ "challenge": CHALLENGE, "name": "Fold" });
+	assert_eq!(
+		browser.post("/app/start", start).await.0,
+		StatusCode::NOT_FOUND
+	);
+	assert_eq!(
+		browser.trade("code", VERIFIER).await.0,
+		StatusCode::NOT_FOUND
+	);
+	assert_eq!(browser.check(Some("login")).await, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn only_the_routes_of_the_app_itself_do_without_the_page() {
+	let (mut browser, _) = with_app().await;
+	for path in ["/app/start", "/app/remove", "/remove"] {
+		let (status, _) = browser.app_sends("POST", path, None, json!({})).await;
+		assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
+	}
+	for challenge in ["short", VERIFIER, ""] {
+		let start = json!({ "challenge": challenge, "name": "Fold" });
+		let expected = if challenge == VERIFIER {
+			StatusCode::OK
+		} else {
+			StatusCode::BAD_REQUEST
+		};
+		assert_eq!(browser.post("/app/start", start).await.0, expected);
+	}
+}
+
+#[tokio::test]
+async fn a_made_up_login_or_cookie_never_reaches_a_write() {
+	let (mut browser, _) = with_app().await;
+	let login = browser.app_login("Fold").await;
+	*browser.store.meanwhile.lock().unwrap() = Some(Box::new(|_| {}));
+	let end = browser.app_sends("POST", "/app/end", Some("made up"), json!({}));
+	assert_eq!(end.await.0, StatusCode::NO_CONTENT);
+	browser.cookie = Some("__Host-app_session=made-up".into());
+	let remove = browser.post("/app/remove", json!({ "id": 1 })).await.0;
+	assert_eq!(remove, StatusCode::UNAUTHORIZED);
+	assert!(browser.store.meanwhile.lock().unwrap().is_some());
+	assert_eq!(browser.check(Some(&login)).await, StatusCode::NO_CONTENT);
+}

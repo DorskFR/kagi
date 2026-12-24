@@ -178,6 +178,16 @@ pub fn network(ip: IpAddr) -> IpAddr {
 	}
 }
 
+/// Networks of one IPv6 site, a /48, together hold this many times what one may.
+const SITE_SHARE: usize = 10;
+
+fn site(network: IpAddr) -> Option<u128> {
+	match network {
+		IpAddr::V6(v6) => Some(u128::from(v6) >> 80),
+		IpAddr::V4(_) => None,
+	}
+}
+
 pub(crate) fn digest(bytes: &[u8]) -> [u8; 32] {
 	Sha256::digest(bytes).into()
 }
@@ -231,6 +241,12 @@ impl<U> MemoryCeremonies<U> {
 			return Err(Error::TooMany {
 				retry_after: retry_after.max(Duration::from_secs(1)),
 			});
+		}
+		if let Some(site) = address.and_then(site) {
+			let of_site = |entry: &&Entry<U>| entry.address.and_then(self::site) == Some(site);
+			if entries.values().filter(of_site).count() >= per_address.saturating_mul(SITE_SHARE) {
+				return Err(Error::TooMany { retry_after: ttl });
+			}
 		}
 		if entries.len() >= global {
 			return Err(Error::Busy);
@@ -330,6 +346,25 @@ mod tests {
 		assert!(!store.holds(&id));
 		let id = store.begin_at(now, address(1), ceremony("jeanne")).unwrap();
 		assert!(store.take_at(now + Duration::from_secs(299), &id).is_some());
+	}
+
+	#[test]
+	fn the_networks_of_one_site_share_a_cap_and_leave_room_for_others() {
+		let store = MemoryCeremonies::new(Limits {
+			per_address: 2,
+			..Limits::default()
+		});
+		let now = Instant::now();
+		let from = |site: u16, network: u16| -> Option<IpAddr> {
+			Some(IpAddr::from([0x2001, 0xdb8, site, network, 0, 0, 0, 1]))
+		};
+		for n in 0..20 {
+			assert!(store.begin_at(now, from(1, n), ceremony("jeanne")).is_ok());
+		}
+		let refused = store.begin_at(now, from(1, 20), ceremony("jeanne"));
+		assert!(matches!(refused, Err(Error::TooMany { .. })));
+		assert!(store.begin_at(now, from(2, 0), ceremony("jeanne")).is_ok());
+		assert!(store.begin_at(now, address(1), ceremony("jeanne")).is_ok());
 	}
 
 	#[test]
