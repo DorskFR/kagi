@@ -1,0 +1,450 @@
+use std::collections::HashMap;
+use std::net::IpAddr;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use axum::extract::rejection::JsonRejection;
+use axum::extract::{DefaultBodyLimit, Request, State as Extract};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{any, get, post};
+use axum::{Json, Router};
+use kagi::{Error, RegistrationFinish, SignInFinish, StepUp, StepUpRequired, StoreError};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use crate::state::SESSION_SECONDS;
+use crate::{Owner, Store};
+
+const MAX_BODY: usize = 64 * 1024;
+const MAX_FAILURES: u32 = 20;
+const FAILURE_WINDOW: Duration = Duration::from_secs(15 * 60);
+const MAX_ADDRESSES: usize = 1024;
+
+/// Why a request was turned down, in the words the browser may hear.
+#[derive(Debug)]
+pub(crate) enum Failure {
+	Invalid,
+	Refused,
+	StepUp(StepUp),
+	NotFound,
+	Taken,
+	Added,
+	Full,
+	TooMany(Duration),
+	Internal(String),
+}
+
+impl From<StoreError> for Failure {
+	fn from(error: StoreError) -> Self {
+		Self::Internal(error.to_string())
+	}
+}
+
+impl From<StepUp> for Failure {
+	fn from(step_up: StepUp) -> Self {
+		Self::StepUp(step_up)
+	}
+}
+
+impl From<Error> for Failure {
+	fn from(error: Error) -> Self {
+		match error {
+			Error::Rejected { reason, .. } => {
+				tracing::warn!(%reason, "passkey refused");
+				Self::Refused
+			}
+			Error::Cloned { .. } => {
+				tracing::warn!("passkey refused: its counter went backwards, it may be a copy");
+				Self::Refused
+			}
+			Error::Ceremony | Error::Purpose | Error::Binding => {
+				tracing::warn!(%error, "passkey refused");
+				Self::Refused
+			}
+			Error::StepUp(step_up) => Self::StepUp(step_up),
+			Error::Duplicate => Self::Added,
+			Error::TooMany { retry_after } => Self::TooMany(retry_after),
+			Error::Busy => Self::TooMany(Duration::from_secs(60)),
+			Error::NotFound => Self::NotFound,
+			other => Self::Internal(other.to_string()),
+		}
+	}
+}
+
+impl From<JsonRejection> for Failure {
+	fn from(_: JsonRejection) -> Self {
+		Self::Invalid
+	}
+}
+
+impl IntoResponse for Failure {
+	fn into_response(self) -> Response {
+		let (status, code) = match self {
+			Self::StepUp(step_up) => {
+				return (StatusCode::FORBIDDEN, Json(StepUpRequired::from(step_up)))
+					.into_response();
+			}
+			Self::TooMany(wait) => {
+				let wait = [(header::RETRY_AFTER, wait.as_secs().max(1).to_string())];
+				let body = Json(json!({ "error": "too_many" }));
+				return (StatusCode::TOO_MANY_REQUESTS, wait, body).into_response();
+			}
+			Self::Internal(error) => {
+				tracing::error!(%error, "passkeys failed");
+				(StatusCode::INTERNAL_SERVER_ERROR, "failed")
+			}
+			Self::Invalid => (StatusCode::BAD_REQUEST, "invalid"),
+			Self::Refused => (StatusCode::UNAUTHORIZED, "refused"),
+			Self::NotFound => (StatusCode::NOT_FOUND, "not_found"),
+			Self::Taken => (StatusCode::CONFLICT, "name_taken"),
+			Self::Added => (StatusCode::CONFLICT, "already_added"),
+			Self::Full => (StatusCode::CONFLICT, "full"),
+		};
+		(status, Json(json!({ "error": code }))).into_response()
+	}
+}
+
+/// Refused attempts per address. The tokens cannot be guessed; this keeps the log readable.
+#[derive(Default)]
+struct Failures(Mutex<HashMap<Option<IpAddr>, (Instant, u32)>>);
+
+impl Failures {
+	fn check(&self, address: Option<IpAddr>, now: Instant) -> Result<(), Failure> {
+		let failures = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+		match failures.get(&address.map(kagi::network)) {
+			Some((since, count)) if *count >= MAX_FAILURES && now - *since < FAILURE_WINDOW => {
+				Err(Failure::TooMany(FAILURE_WINDOW - (now - *since)))
+			}
+			_ => Ok(()),
+		}
+	}
+
+	fn count(&self, address: Option<IpAddr>, now: Instant) {
+		let mut failures = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+		if failures.len() >= MAX_ADDRESSES {
+			failures.retain(|_, (since, _)| now - *since < FAILURE_WINDOW);
+		}
+		let entry = failures
+			.entry(address.map(kagi::network))
+			.or_insert((now, 0));
+		if now - entry.0 >= FAILURE_WINDOW {
+			*entry = (now, 0);
+		}
+		entry.1 += 1;
+	}
+}
+
+struct App<S> {
+	owner: Owner<S>,
+	failures: Failures,
+}
+
+type Shared<S> = Extract<Arc<App<S>>>;
+type Body<T> = Result<Json<T>, JsonRejection>;
+
+impl<S: Store> App<S> {
+	fn cookie<'a>(&self, headers: &'a HeaderMap) -> Option<&'a str> {
+		let name = self.cookie_name();
+		headers
+			.get_all(header::COOKIE)
+			.iter()
+			.filter_map(|value| value.to_str().ok())
+			.flat_map(|value| value.split(';'))
+			.find_map(|pair| pair.trim().strip_prefix(name.as_str())?.strip_prefix('='))
+	}
+
+	fn cookie_name(&self) -> String {
+		format!("__Host-{}_session", self.owner.app)
+	}
+
+	fn set_cookie(&self, token: &str, seconds: u64) -> [(header::HeaderName, String); 1] {
+		let name = self.cookie_name();
+		let value =
+			format!("{name}={token}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age={seconds}");
+		[(header::SET_COOKIE, value)]
+	}
+
+	/// Runs an attempt that proves who somebody is, and counts it when it is refused.
+	async fn attempt<T>(
+		&self,
+		address: Option<IpAddr>,
+		attempt: impl Future<Output = Result<T, Failure>>,
+	) -> Result<T, Failure> {
+		self.failures.check(address, Instant::now())?;
+		let result = attempt.await;
+		if matches!(result, Err(Failure::Refused)) {
+			self.failures.count(address, Instant::now());
+		}
+		result
+	}
+}
+
+/// The last `x-forwarded-for` entry is the one the proxy in front added; earlier ones are the
+/// client's own claim.
+fn address(headers: &HeaderMap) -> Option<IpAddr> {
+	let value = headers
+		.get_all("x-forwarded-for")
+		.iter()
+		.next_back()?
+		.to_str()
+		.ok()?;
+	value.rsplit(',').next()?.trim().parse().ok()
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+struct OwnerStatus {
+	/// Somebody can sign in: there is at least one passkey.
+	ready: bool,
+	signed_in: bool,
+	/// Empty without a session.
+	passkeys: Vec<OwnerPasskey>,
+}
+
+/// Times are Unix seconds.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+struct OwnerPasskey {
+	#[cfg_attr(test, ts(type = "number"))]
+	id: u64,
+	name: String,
+	#[cfg_attr(test, ts(type = "number"))]
+	created_at: u64,
+	#[cfg_attr(test, ts(type = "number | null"))]
+	last_used_at: Option<u64>,
+	/// It opened this session.
+	current: bool,
+}
+
+#[derive(Deserialize)]
+struct Named {
+	name: String,
+}
+
+#[derive(Deserialize)]
+struct Chosen {
+	id: u64,
+}
+
+#[derive(Deserialize)]
+struct Token {
+	token: String,
+}
+
+#[derive(Deserialize)]
+struct LinkStart {
+	token: String,
+	name: String,
+}
+
+#[derive(Deserialize)]
+struct LinkFinish {
+	token: String,
+	#[serde(flatten)]
+	finish: RegistrationFinish,
+}
+
+async fn status<S: Store>(
+	Extract(app): Shared<S>,
+	headers: HeaderMap,
+) -> Result<Response, Failure> {
+	let cookie = app.cookie(&headers);
+	let (state, hash, extended) = app.owner.current(cookie).await?;
+	let session = hash.and_then(|hash| state.sessions.iter().find(|s| s.token_sha256 == hash));
+	let current = session.map(|session| session.passkey);
+	let passkeys = state.passkeys.iter().filter(|_| current.is_some());
+	let body = Json(OwnerStatus {
+		ready: !state.passkeys.is_empty(),
+		signed_in: current.is_some(),
+		passkeys: passkeys
+			.map(|held| OwnerPasskey {
+				id: held.id,
+				name: held.name.clone(),
+				created_at: held.created_at,
+				last_used_at: held.last_used_at,
+				current: current == Some(held.id),
+			})
+			.collect(),
+	});
+	Ok(match cookie.filter(|_| extended) {
+		Some(token) => (app.set_cookie(token, SESSION_SECONDS), body).into_response(),
+		None => body.into_response(),
+	})
+}
+
+async fn login_start<S: Store>(
+	Extract(app): Shared<S>,
+	headers: HeaderMap,
+) -> Result<Response, Failure> {
+	Ok(Json(app.owner.start_sign_in(address(&headers)).await?).into_response())
+}
+
+async fn login_finish<S: Store>(
+	Extract(app): Shared<S>,
+	headers: HeaderMap,
+	body: Body<SignInFinish>,
+) -> Result<Response, Failure> {
+	let Json(finish) = body?;
+	let sign_in =
+		app.owner
+			.finish_sign_in(&finish.ceremony, &finish.credential, app.cookie(&headers));
+	let token = app.attempt(address(&headers), sign_in).await?;
+	Ok((
+		StatusCode::NO_CONTENT,
+		app.set_cookie(&token, SESSION_SECONDS),
+	)
+		.into_response())
+}
+
+async fn logout<S: Store>(
+	Extract(app): Shared<S>,
+	headers: HeaderMap,
+) -> Result<Response, Failure> {
+	if let Some(cookie) = app.cookie(&headers) {
+		app.owner.sign_out(cookie).await?;
+	}
+	Ok((StatusCode::NO_CONTENT, app.set_cookie("", 0)).into_response())
+}
+
+async fn link<S: Store>(
+	Extract(app): Shared<S>,
+	headers: HeaderMap,
+	body: Body<Token>,
+) -> Result<StatusCode, Failure> {
+	app.attempt(address(&headers), app.owner.check_link(&body?.token))
+		.await?;
+	Ok(StatusCode::NO_CONTENT)
+}
+
+async fn link_start<S: Store>(
+	Extract(app): Shared<S>,
+	headers: HeaderMap,
+	body: Body<LinkStart>,
+) -> Result<Response, Failure> {
+	let (address, Json(body)) = (address(&headers), body?);
+	let grant = app.attempt(address, app.owner.link(&body.token)).await?;
+	Ok(Json(app.owner.start_adding(&grant, &body.name, address).await?).into_response())
+}
+
+async fn link_finish<S: Store>(
+	Extract(app): Shared<S>,
+	headers: HeaderMap,
+	body: Body<LinkFinish>,
+) -> Result<StatusCode, Failure> {
+	let Json(LinkFinish { token, finish }) = body?;
+	let add = async {
+		let grant = app.owner.link(&token).await?;
+		app.owner
+			.finish_adding(grant, &finish.ceremony, &finish.credential)
+			.await
+	};
+	app.attempt(address(&headers), add).await?;
+	Ok(StatusCode::NO_CONTENT)
+}
+
+async fn add_start<S: Store>(
+	Extract(app): Shared<S>,
+	headers: HeaderMap,
+	body: Body<Named>,
+) -> Result<Response, Failure> {
+	let grant = app.owner.session(app.cookie(&headers)).await?;
+	let started = app
+		.owner
+		.start_adding(&grant, &body?.name, address(&headers))
+		.await?;
+	Ok(Json(started).into_response())
+}
+
+async fn add_finish<S: Store>(
+	Extract(app): Shared<S>,
+	headers: HeaderMap,
+	body: Body<RegistrationFinish>,
+) -> Result<StatusCode, Failure> {
+	let grant = app.owner.session(app.cookie(&headers)).await?;
+	let Json(finish) = body?;
+	app.owner
+		.finish_adding(grant, &finish.ceremony, &finish.credential)
+		.await?;
+	Ok(StatusCode::NO_CONTENT)
+}
+
+async fn remove<S: Store>(
+	Extract(app): Shared<S>,
+	headers: HeaderMap,
+	body: Body<Chosen>,
+) -> Result<StatusCode, Failure> {
+	app.owner.remove(app.cookie(&headers), body?.id).await?;
+	Ok(StatusCode::NO_CONTENT)
+}
+
+fn from_page_of(origin: &str, headers: &HeaderMap) -> bool {
+	let header = |name| headers.get(name).map(HeaderValue::as_bytes);
+	header("origin") == Some(origin.as_bytes())
+		&& header("sec-fetch-site").is_none_or(|site| site == b"same-origin")
+}
+
+/// A browser names the page every POST comes from. `SameSite` alone lets sibling subdomains in.
+async fn same_origin<S: Store>(Extract(app): Shared<S>, request: Request, next: Next) -> Response {
+	if request.method() != Method::GET && !from_page_of(&app.owner.origin, request.headers()) {
+		return (StatusCode::FORBIDDEN, Json(json!({ "error": "origin" }))).into_response();
+	}
+	let mut response = next.run(request).await;
+	response
+		.headers_mut()
+		.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+	response
+}
+
+impl<S: Store> Owner<S> {
+	/// The routes under `/auth/passkey`, to merge into the app's router. The app's own rules on
+	/// who may reach it go around them.
+	pub fn router<T: Clone + Send + Sync + 'static>(self) -> Router<T> {
+		let asset_links = self.asset_links.clone();
+		let app = Arc::new(App {
+			owner: self,
+			failures: Failures::default(),
+		});
+		let routes = Router::new()
+			.route("/", get(status::<S>))
+			.route("/login/start", post(login_start::<S>))
+			.route("/login/finish", post(login_finish::<S>))
+			.route("/logout", post(logout::<S>))
+			.route("/link", post(link::<S>))
+			.route("/link/start", post(link_start::<S>))
+			.route("/link/finish", post(link_finish::<S>))
+			.route("/add/start", post(add_start::<S>))
+			.route("/add/finish", post(add_finish::<S>))
+			.route("/remove", post(remove::<S>))
+			.fallback(not_found)
+			.layer(DefaultBodyLimit::max(MAX_BODY))
+			.layer(middleware::from_fn_with_state(
+				Arc::clone(&app),
+				same_origin::<S>,
+			))
+			.with_state(app);
+		let router = Router::new().nest("/auth/passkey", routes);
+		match asset_links {
+			Some(body) => router.route(
+				"/.well-known/assetlinks.json",
+				get(async move || ([(header::CONTENT_TYPE, "application/json")], body.clone())),
+			),
+			None => router,
+		}
+	}
+}
+
+async fn not_found() -> Failure {
+	Failure::NotFound
+}
+
+/// The same routes while passkeys are off: all answer 404, so an app that serves its page for
+/// any unknown address does not serve it here.
+pub fn off<T: Clone + Send + Sync + 'static>() -> Router<T> {
+	Router::new()
+		.route("/auth/passkey", any(not_found))
+		.route("/auth/passkey/{*rest}", any(not_found))
+}

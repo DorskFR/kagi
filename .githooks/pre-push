@@ -1,4 +1,6 @@
 #!/bin/sh
-# Checked at every push, also of a passed tree: the advisories change while the tree does not.
+set -e
+# CI runs clippy and the tests. The advisories change while the tree does not, so look every time.
 if command -v audit-locks >/dev/null; then audit-locks </dev/null || exit 1; fi
-exec $(command -v gate-once && echo --pushed --) make --no-print-directory gate/all
+cargo fmt --all --check
+npx --no-install biome check .

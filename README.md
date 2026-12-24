@@ -59,6 +59,7 @@ const credential = await getPasskey(start.options);
 ## Documentation
 
 [Reference](docs/reference.md): enforced rules, app contract, Rust and browser APIs.
+[kagi-owner](docs/owner.md): routes, sessions and an enrolment link for an app with one person.
 
 ## Development
 
