@@ -46,7 +46,7 @@ signing in.
 ## Store
 
 `Store` keeps one small document. `FileStore` writes a file of mode 0600 with a lock file next to
-it, for one host. In Postgres, one row does: `select … for update`, change, `update`, commit,
+it, for one host. Run the app's commands as the app's user: another one is refused. In Postgres, one row does: `select … for update`, change, `update`, commit,
 with a lock timeout and connections of its own.
 
 A document that no longer parses turns passkeys off and is never overwritten. The way back is to
