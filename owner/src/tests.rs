@@ -360,9 +360,10 @@ async fn a_second_passkey_ends_an_open_link_and_a_removed_one_ends_its_sessions(
 		StatusCode::UNAUTHORIZED
 	);
 	assert_eq!(
-		browser.add("Again", &mut second).await.1["error"],
-		"already_added"
+		browser.add("Again", &mut second).await.0,
+		StatusCode::UNAUTHORIZED
 	);
+	assert_eq!(browser.store.read().await.unwrap().passkeys.len(), 2);
 
 	let own = browser.cookie.clone();
 	browser.cookie = None;
