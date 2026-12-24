@@ -1,0 +1,48 @@
+name: image
+
+on:
+  pull_request:
+    paths: [service/**, owner/**, Cargo.*, .github/workflows/image.yml]
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        if: github.event_name != 'pull_request'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: service/Dockerfile
+          load: true
+          tags: kagi-service:check
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: a wrong setting answers 404, a right one makes a link
+        run: |
+          docker run -d --name off -p 8099:8099 kagi-service:check
+          for i in $(seq 20); do curl -sf localhost:8099/healthz && break; sleep 1; done
+          test "$(curl -s -o /dev/null -w '%{http_code}' localhost:8099/auth/passkey)" = 404
+          docker volume create state
+          docker run --rm -u 0 -v state:/state busybox chown 65532:65532 /state
+          run="docker run --rm -v state:/state -e KAGI_APP=app -e KAGI_URL=https://app.example -e KAGI_STATE=/state/passkeys.json"
+          $run kagi-service:check link | grep -q '^https://app.example/enrol#'
+          $run kagi-service:check list | grep -qx '0 passkeys, one link open'
+          ! $run -u 0 kagi-service:check link
+      - if: github.event_name != 'pull_request'
+        run: |
+          image=ghcr.io/dorskfr/kagi-service:${GITHUB_REF_NAME#v}
+          docker tag kagi-service:check "$image"
+          docker push "$image"
