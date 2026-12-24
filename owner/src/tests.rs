@@ -427,7 +427,7 @@ async fn a_session_in_use_still_ends_half_a_year_after_its_sign_in() {
 
 #[tokio::test]
 async fn foreign_pages_and_other_bodies_are_refused() {
-	let mut browser = Browser::new();
+	let browser = Browser::new();
 	let token = browser.link().await;
 	let body = json!({ "token": token }).to_string();
 	let forms = [

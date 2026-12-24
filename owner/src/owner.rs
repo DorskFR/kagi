@@ -182,8 +182,9 @@ impl<S: Store> Owner<S> {
 		let Some(hash) = hash.filter(|hash| state.session(hash, now).is_some()) else {
 			return Ok((state, None, false));
 		};
-		let until =
-			|s: &Session| (now + SESSION_SECONDS).min(s.signed_in_at + LONGEST_SESSION_SECONDS);
+		let until = move |s: &Session| {
+			(now + SESSION_SECONDS).min(s.signed_in_at + LONGEST_SESSION_SECONDS)
+		};
 		let slides = |s: &Session| until(s) > s.expires_at + SLIDE_SECONDS;
 		if !state.session(&hash, now).is_some_and(slides) {
 			return Ok((state, Some(hash), false));
