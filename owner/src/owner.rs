@@ -2,9 +2,9 @@ use std::net::IpAddr;
 use std::time::{Duration, UNIX_EPOCH};
 
 use kagi::{
-	Account, AndroidApp, CredentialStore, Error, Kagi, MemoryCeremonies, Passkey, Proof,
-	PublicKeyCredential, RegisterPublicKeyCredential, RegistrationChallenge, Removal, ResidentKey,
-	Settings, SignInChallenge, StepUp, StoreError, StoredPasskey, Url, Uuid, derived_handle,
+	Account, CredentialStore, Error, Kagi, MemoryCeremonies, Passkey, Proof, PublicKeyCredential,
+	RegisterPublicKeyCredential, RegistrationChallenge, Removal, ResidentKey, Settings,
+	SignInChallenge, StepUp, StoreError, StoredPasskey, Url, Uuid, derived_handle,
 };
 
 use crate::Store;
@@ -23,8 +23,6 @@ pub struct Owner<S> {
 	pub(crate) app: String,
 	pub(crate) origin: String,
 	pub(crate) store: S,
-	/// The body of `/.well-known/assetlinks.json`, when an Android app may use the passkeys.
-	pub(crate) asset_links: Option<String>,
 	kagi: Kagi<()>,
 	handle: Uuid,
 }
@@ -130,26 +128,13 @@ impl<S: Store> Owner<S> {
 	/// `app` names the app in the passkey dialog and its cookie: lowercase ASCII letters, digits
 	/// and dashes. `url` is where the app is opened.
 	pub fn new(app: &str, url: &Url, store: S) -> Result<Self, Error> {
-		Self::with_android_apps(app, url, &[], store)
-	}
-
-	/// [`Owner::new`] for a site whose Android apps may use its passkeys too, see
-	/// [`kagi::parse_android_apps`].
-	pub fn with_android_apps(
-		app: &str,
-		url: &Url,
-		android_apps: &[AndroidApp],
-		store: S,
-	) -> Result<Self, Error> {
 		let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
 		if app.is_empty() || !app.chars().all(plain) {
 			return Err(Error::Config(format!("{app:?} is no app name")));
 		}
 		// Sign-in names nobody, so no decoy is ever made: the key need not outlive the process
 		let (key, _) = token().map_err(Error::Store)?;
-		let certificates: Vec<_> = android_apps.iter().map(|app| *app.certificate()).collect();
 		let settings = Settings {
-			android_apps: &certificates,
 			resident_key: ResidentKey::Required,
 			..Settings::new(url, app, key.as_bytes())
 		};
@@ -157,8 +142,6 @@ impl<S: Store> Owner<S> {
 			app: app.to_owned(),
 			origin: url.origin().ascii_serialization(),
 			store,
-			asset_links: (!android_apps.is_empty())
-				.then(|| kagi::asset_links(android_apps).to_string()),
 			kagi: Kagi::new(settings, MemoryCeremonies::default())?,
 			handle: derived_handle("kagi-owner", app.as_bytes()),
 		})

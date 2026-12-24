@@ -403,7 +403,6 @@ impl<S: Store> Owner<S> {
 	/// The routes under `/auth/passkey`, to merge into the app's router. The app's own rules on
 	/// who may reach it go around them.
 	pub fn router<T: Clone + Send + Sync + 'static>(self) -> Router<T> {
-		let asset_links = self.asset_links.clone();
 		let app = Arc::new(App {
 			owner: self,
 			failures: Failures::default(),
@@ -426,14 +425,7 @@ impl<S: Store> Owner<S> {
 				same_origin::<S>,
 			))
 			.with_state(app);
-		let router = Router::new().nest("/auth/passkey", routes);
-		match asset_links {
-			Some(body) => router.route(
-				"/.well-known/assetlinks.json",
-				get(async move || ([(header::CONTENT_TYPE, "application/json")], body.clone())),
-			),
-			None => router,
-		}
+		Router::new().nest("/auth/passkey", routes)
 	}
 }
 

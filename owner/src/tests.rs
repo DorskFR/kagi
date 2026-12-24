@@ -603,29 +603,3 @@ fn a_bad_name_or_address_is_refused_at_the_start() {
 	let plain = Url::parse("http://app.example").unwrap();
 	assert!(Owner::new("app", &plain, MemoryStore::default()).is_err());
 }
-
-#[tokio::test]
-async fn a_listed_android_app_signs_in_and_is_named_by_the_site() {
-	let certificate = [7u8; 32];
-	let fingerprint = vec!["07"; 32].join(":");
-	let apps = kagi::parse_android_apps(&format!("dev.example.app={fingerprint}")).unwrap();
-	let store = Both::default();
-	let owner = Owner::with_android_apps("app", &url(), &apps, store.clone()).unwrap();
-	let mut browser = Browser {
-		app: owner.router(),
-		store,
-		cookie: None,
-	};
-	let mut key = SoftKey::new(1, &kagi::android_origin(&certificate));
-	let token = browser.link().await;
-	assert_eq!(
-		browser.enrol(&token, "Phone", &mut key).await,
-		StatusCode::NO_CONTENT
-	);
-	assert_eq!(browser.sign_in(&key).await, StatusCode::NO_CONTENT);
-	let request = Request::get("/.well-known/assetlinks.json")
-		.body(Body::empty())
-		.unwrap();
-	let answer = browser.app.clone().oneshot(request).await.unwrap();
-	assert_eq!(answer.status(), StatusCode::OK);
-}

@@ -52,12 +52,6 @@ with a lock timeout and connections of its own.
 A document that no longer parses turns passkeys off and is never overwritten. The way back is to
 delete it and make a new link.
 
-## Android apps
-
-`Owner::with_android_apps` accepts the passkeys of the site's Android apps and serves
-`/.well-known/assetlinks.json`; an app with a route of its own there cannot use it. Google fetches
-that file without a certificate or login, so it must be reachable from outside.
-
 ## Command line
 
 `Command::{Link, EndLink, List, Remove}` run against the same store as the app. The text of `Link`
