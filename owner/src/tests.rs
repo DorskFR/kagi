@@ -800,3 +800,17 @@ async fn only_the_routes_of_the_app_itself_do_without_the_page() {
 		assert_eq!(browser.post("/app/start", start).await.0, expected);
 	}
 }
+
+#[tokio::test]
+async fn a_made_up_login_or_cookie_never_reaches_a_write() {
+	let (mut browser, _) = with_app().await;
+	let login = browser.app_login("Fold").await;
+	*browser.store.meanwhile.lock().unwrap() = Some(Box::new(|_| {}));
+	let end = browser.from_app("POST", "/app/end", Some("made up"), json!({}));
+	assert_eq!(end.await.0, StatusCode::NO_CONTENT);
+	browser.cookie = Some("__Host-app_session=made-up".into());
+	let remove = browser.post("/app/remove", json!({ "id": 1 })).await.0;
+	assert_eq!(remove, StatusCode::UNAUTHORIZED);
+	assert!(browser.store.meanwhile.lock().unwrap().is_some());
+	assert_eq!(browser.check(Some(&login)).await, StatusCode::NO_CONTENT);
+}

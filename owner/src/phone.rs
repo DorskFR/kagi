@@ -161,6 +161,10 @@ impl<S: Store> Owner<S> {
 	pub(crate) async fn end_app(&self, login: &str) -> Result<(), Failure> {
 		self.phones()?;
 		let hash = hash(login);
+		// Anyone may ask: only a real login gets as far as a write.
+		if self.store.read().await?.device(&hash, now()).is_none() {
+			return Ok(());
+		}
 		Ok(self
 			.store
 			.change(move |state| state.devices.retain(|d| d.token_sha256 != hash))
@@ -171,6 +175,9 @@ impl<S: Store> Owner<S> {
 	pub(crate) async fn remove_app(&self, cookie: Option<&str>, id: u64) -> Result<(), Failure> {
 		self.phones()?;
 		let session = hash(cookie.ok_or(Failure::Refused)?);
+		if self.store.read().await?.session(&session, now()).is_none() {
+			return Err(Failure::Refused);
+		}
 		self.store
 			.change(move |state| {
 				if state.session(&session, now()).is_none() {
