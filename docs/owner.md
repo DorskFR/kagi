@@ -69,3 +69,22 @@ await owner.signIn();
 
 The app serves a page at `/enrol` for the link: `takeLinkToken`, `checkLink`, `enrol`, then a button
 that calls `signIn`, so the new passkey has proven itself before the page is left.
+
+## Beside an app in another language
+
+`ghcr.io/dorskfr/kagi-service` runs these routes as a program. Send `/auth/passkey` of the app's
+address to it, and everything else to the app.
+
+| Setting | |
+| --- | --- |
+| `KAGI_APP` | name of the app: lowercase letters, digits and dashes |
+| `KAGI_URL` | where the app is opened |
+| `KAGI_STATE` | the state file; its folder must be writable for uid 65532 |
+| `KAGI_LISTEN` | `0.0.0.0:8099` by default |
+
+`kagi-service link`, `link --end`, `list` and `remove ID` are the commands above. With a wrong
+setting it logs the reason and answers 404.
+
+The app can ask who is there: `GET /auth/passkey` with the request's `Cookie` header, sent to the
+service directly, answers `signedIn: true` for a session. Send only that header, trust no other
+answer, and treat an error as nobody.

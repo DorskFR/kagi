@@ -21,8 +21,9 @@ This project follows kihon (`~/Documents/kihon`, from `github.com/DorskFR/kihon`
   package in `package-lock.json` must already be used by a sibling project at that version.
 - No HTTP, sessions, cookies, CSRF or user tables in the `kagi` crate; it returns verified results
   and the apps keep the rest. `kagi-owner` (`owner/`) is that rest for apps with one person; it
-  never learns about users or roles.
+  never learns about users or roles. `kagi-service` (`service/`)
+  runs it as a program for apps in other languages; its image is built on every tag.
 - A ceremony store never evicts a live ceremony: caps refuse.
 - Decoy answers must stay indistinguishable from real ones, across restarts with the same key.
 - Keep the webauthn-rs `Passkey` serde format: apps store it as is.
-- Bump `Cargo.toml`, `owner/Cargo.toml` and `package.json` versions together; the tag is the release.
+- Bump the versions in `Cargo.toml`, `owner/Cargo.toml`, `service/Cargo.toml` and `package.json` together; the tag is the release.
