@@ -9,14 +9,14 @@ use kagi::{
 
 use crate::Store;
 use crate::http::Failure;
+use crate::phone::Phones;
 use crate::state::{
-	Held, LONGEST_SESSION_SECONDS, SESSION_SECONDS, Session, State, hash, now, seconds, token,
+	Held, LONGEST_SESSION_SECONDS, SESSION_SECONDS, SLIDE_SECONDS, Session, State, hash, now,
+	seconds, token,
 };
 
 const MAX_PASSKEYS: usize = 20;
 const NAME_LENGTH: usize = 64;
-/// A session in use is extended once it has lost a day.
-const SLIDE_SECONDS: u64 = 24 * 60 * 60;
 
 /// Passkey sign-in for the one person an app belongs to.
 pub struct Owner<S> {
@@ -25,6 +25,7 @@ pub struct Owner<S> {
 	pub(crate) store: S,
 	kagi: Kagi<()>,
 	handle: Uuid,
+	pub(crate) phones: Option<Phones>,
 }
 
 /// What lets a request add a passkey. Checked at the start, and again in the change that stores
@@ -114,7 +115,7 @@ impl<S: Store> CredentialStore for Credentials<'_, S> {
 	}
 }
 
-fn label(name: &str) -> Result<String, Failure> {
+pub(crate) fn label(name: &str) -> Result<String, Failure> {
 	let name = name.trim();
 	let fits = (1..=NAME_LENGTH).contains(&name.chars().count());
 	if fits && !name.chars().any(char::is_control) {
@@ -144,6 +145,7 @@ impl<S: Store> Owner<S> {
 			store,
 			kagi: Kagi::new(settings, MemoryCeremonies::default())?,
 			handle: derived_handle("kagi-owner", app.as_bytes()),
+			phones: None,
 		})
 	}
 
@@ -189,7 +191,7 @@ impl<S: Store> Owner<S> {
 	}
 
 	/// The session's hash, when its person signed in within the last ten minutes.
-	async fn recent(&self, cookie: Option<&str>) -> Result<String, Failure> {
+	pub(crate) async fn recent(&self, cookie: Option<&str>) -> Result<String, Failure> {
 		let state = self.store.read().await?;
 		let hash = hash(cookie.ok_or(Failure::Refused)?);
 		let session = state.session(&hash, now()).ok_or(Failure::Refused)?;

@@ -15,8 +15,10 @@ pub enum Command {
 	EndLink,
 	/// Shows the passkeys.
 	List,
-	/// Removes a passkey and the sessions it opened.
+	/// Removes a passkey, the sessions it opened and the apps it signed in.
 	Remove(u64),
+	/// Signs an app out.
+	RemoveApp(u64),
 }
 
 impl Command {
@@ -68,6 +70,14 @@ impl Command {
 						held.id, held.name
 					)?;
 				}
+				for device in state.devices.iter().filter(|d| d.expires_at > now()) {
+					let (since, used) = (ago(device.signed_in_at), ago(device.last_used_at));
+					writeln!(
+						text,
+						"app {}  {}  signed in {since}, used {used}",
+						device.id, device.name
+					)?;
+				}
 				let open = state.link.is_some_and(|link| link.expires_at > now());
 				write!(
 					text,
@@ -83,6 +93,15 @@ impl Command {
 					"Removed."
 				} else {
 					"No such passkey."
+				}
+				.into())
+			}
+			Self::RemoveApp(id) => {
+				let removed = store.change(move |state| state.remove_device(id)).await?;
+				Ok(if removed {
+					"Signed out."
+				} else {
+					"No such app."
 				}
 				.into())
 			}

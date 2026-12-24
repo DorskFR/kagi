@@ -4,6 +4,7 @@ mod command;
 mod file;
 mod http;
 mod owner;
+mod phone;
 mod state;
 
 #[cfg(test)]

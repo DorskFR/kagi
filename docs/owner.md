@@ -5,7 +5,7 @@ link, on top of `kagi`. There are no users, names or roles, and no route that cr
 with several users uses `kagi` directly.
 
 ```toml
-kagi-owner = { git = "https://github.com/DorskFR/kagi", tag = "v0.8.0" }
+kagi-owner = { git = "https://github.com/DorskFR/kagi", tag = "v0.10.0" }
 ```
 
 ```rust
@@ -43,6 +43,41 @@ the crate is meant for apps that something else, such as a client certificate, a
 Without that, anybody could fill the ceremony store from many networks and keep the person from
 signing in.
 
+## An app beside the site
+
+An Android app can't always use the site's passkeys itself. With a callback it signs in through the
+browser instead:
+
+```rust
+use kagi_owner::{FileStore, Owner, kagi::Url};
+
+fn routes(url: &Url) -> Result<axum::Router, Box<dyn std::error::Error>> {
+	let owner = Owner::new("app", url, FileStore::new("/data/passkeys.json"))?;
+	Ok(owner.with_app(Url::parse("myapp://signed-in")?).router())
+}
+```
+
+1. The app makes 32 random bytes, keeps them in base64url as the verifier, and opens a page of the
+   site with their S256 challenge (RFC 7636).
+2. The page signs the person in, calls `startApp(challenge, name)` and opens the address it gets:
+   the callback with a code.
+3. The app sends `{ code, verifier }` to `POST /auth/passkey/app/finish` and gets `{ token }`.
+
+- A code needs a sign-in within the last ten minutes, lives a minute in memory and is gone after its
+  first use, right or wrong. Without the verifier it is worth nothing, so another app that claims
+  the same callback gains nothing. The challenge does not prove which app asked: the page must name
+  what it lets in, and ask for the passkey each time.
+- The token lives like a session: 30 days, extended while in use, 180 at most. One per device name,
+  20 in all; the least used goes first.
+- `GET /auth/passkey/app/check` answers 204 to `Authorization: Bearer <token>`, else 401: made for
+  nginx's `auth_request` in front of the app's files.
+- The person sees the apps in `status().apps` and ends one with `removeApp(id)`, also with an older
+  session. `POST /auth/passkey/app/end` is the app's own sign-out. Removing the passkey ends them too.
+- Without a callback all of these answer 404.
+
+On the internet, limit the request rate in front of it: sign-in ceremonies are capped, and somebody
+who fills them keeps the person from signing in meanwhile. Apps already signed in go on working.
+
 ## Store
 
 `Store` keeps one small document. `FileStore` writes a file of mode 0600 with a lock file next to
@@ -54,7 +89,7 @@ delete it and make a new link.
 
 ## Command line
 
-`Command::{Link, EndLink, List, Remove}` run against the same store as the app. The text of `Link`
+`Command::{Link, EndLink, List, Remove, RemoveApp}` run against the same store as the app. The text of `Link`
 is a secret: print it to the person's own terminal and log it nowhere.
 
 ## Browser
@@ -81,8 +116,9 @@ address to it, and everything else to the app.
 | `KAGI_URL` | where the app is opened |
 | `KAGI_STATE` | the state file; its folder must be writable for uid 65532 |
 | `KAGI_LISTEN` | `0.0.0.0:8099` by default |
+| `KAGI_CALLBACK` | address that opens the app beside the site; none by default |
 
-`kagi-service link`, `link --end`, `list` and `remove ID` are the commands above. With a wrong
+`kagi-service link`, `link --end`, `list`, `remove ID` and `remove-app ID` are the commands above. With a wrong
 setting it logs the reason and answers 404.
 
 The app can ask who is there: `GET /auth/passkey` with the request's `Cookie` header, sent to the

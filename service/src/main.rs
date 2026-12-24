@@ -15,10 +15,13 @@ kagi-service link          print the link that adds a passkey: good once, 24 hou
 kagi-service link --end    end the open link
 kagi-service list          show the passkeys
 kagi-service remove ID     remove a passkey and end its sessions
+kagi-service remove-app ID sign an app out
 
 KAGI_APP     name of the app: lowercase letters, digits and dashes
 KAGI_URL     where the app is opened, such as https://app.example
 KAGI_STATE   the file that keeps everything
+KAGI_CALLBACK  lets an app sign in through the browser: the address that opens it, such as
+               myapp://signed-in
 KAGI_LISTEN  address to serve on, 0.0.0.0:8099 by default";
 
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
@@ -37,6 +40,7 @@ fn task(words: &[&str]) -> Option<Task> {
 		["link", "--end"] => Task::Other(Command::EndLink),
 		["list"] => Task::Other(Command::List),
 		["remove", id] => Task::Other(Command::Remove(id.parse().ok()?)),
+		["remove-app", id] => Task::Other(Command::RemoveApp(id.parse().ok()?)),
 		_ => return None,
 	})
 }
@@ -48,7 +52,11 @@ fn setting(name: &str) -> Result<String> {
 fn passkeys() -> Result<Router> {
 	let url = Url::parse(&setting("KAGI_URL")?)?;
 	let store = FileStore::new(setting("KAGI_STATE")?);
-	Ok(Owner::new(&setting("KAGI_APP")?, &url, store)?.router())
+	let mut owner = Owner::new(&setting("KAGI_APP")?, &url, store)?;
+	if let Ok(callback) = env::var("KAGI_CALLBACK") {
+		owner = owner.with_app(Url::parse(&callback)?);
+	}
+	Ok(owner.router())
 }
 
 /// With a wrong setting it still runs, and answers 404: next to an app in one pod, a program that

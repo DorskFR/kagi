@@ -1,10 +1,11 @@
+import type { OwnerApp } from './generated/OwnerApp';
 import type { OwnerPasskey } from './generated/OwnerPasskey';
 import type { OwnerStatus } from './generated/OwnerStatus';
 import type { RegistrationChallenge } from './generated/RegistrationChallenge';
 import type { SignInChallenge } from './generated/SignInChallenge';
 import { createPasskey, getPasskey, readStepUp, type StepUp } from './index';
 
-export type { OwnerPasskey, OwnerStatus };
+export type { OwnerApp, OwnerPasskey, OwnerStatus };
 
 /** Why something did not work. `refused` on a link: used, replaced or expired. */
 export type OwnerFailure =
@@ -110,6 +111,12 @@ export function ownerClient(environment: Partial<OwnerEnvironment> = {}) {
 		signOut: () => post('/logout').then(() => {}),
 		add: (name: string) => create('/add', {}, name),
 		remove: (id: number) => post('/remove', { id }).then(() => {}),
+		/** Hands an app beside the site its sign-in: the address to open, good once and for a minute. */
+		async startApp(challenge: string, name: string): Promise<string> {
+			const response = await post('/app/start', { challenge, name });
+			return ((await response.json()) as { address: string }).address;
+		},
+		removeApp: (id: number) => post('/app/remove', { id }).then(() => {}),
 		/** Throws `refused` when the link no longer works. */
 		checkLink: (token: string) => post('/link', { token }).then(() => {}),
 		/** Adds a passkey with a link. It signs nobody in: call `signIn` after a fresh press. */
