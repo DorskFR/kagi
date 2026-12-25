@@ -5,7 +5,7 @@ link, on top of `kagi`. There are no users, names or roles, and no route that cr
 with several users uses `kagi` directly.
 
 ```toml
-kagi-owner = { git = "https://github.com/DorskFR/kagi", tag = "v0.10.0" }
+kagi-owner = { git = "https://github.com/DorskFR/kagi", tag = "v0.11.0" }
 ```
 
 ```rust
@@ -25,21 +25,40 @@ and use `off()`: the app must start without passkeys.
 ## Rules it enforces
 
 - The first passkey needs a link from `Command::Link`, run on the server: good once, 24 hours, one
-  at a time. It is used up in the change that stores the passkey. Every new passkey ends an open
-  link. A link opens no session.
+  at a time. `Command::LinkFor` gives it another life. It is used up in the change that stores the
+  passkey. Every new passkey ends an open link. A link opens no session.
 - Adding and removing need a session whose person signed in with a passkey within the
   last ten minutes (`step_up_required` otherwise). Whatever let the request past the app's proxy,
   such as a client certificate, is no sign-in.
 - The last passkey can be removed: the command line always makes a new link.
-- Sessions live 30 days and are extended while in use, up to 180 days after the sign-in. Removing a passkey ends the sessions it
-  opened. The cookie is `__Host-<app>_session`: `HttpOnly`, `Secure`, `SameSite=Strict`.
+- Sessions live 30 days and are extended while in use, up to 180 days after the sign-in. Removing
+  a passkey ends the sessions it opened; `signOutEverywhere()` ends all of them and signs the apps
+  out. The cookie is `__Host-<app>_session`: `HttpOnly`, `Secure`, `SameSite=Strict`.
 - Every POST must carry the `Origin` of the app's own address and a JSON body.
 - 20 refused attempts from one address block it for 15 minutes. The address is the last
   `x-forwarded-for` entry, so the app must sit behind a proxy that appends it.
 - Tokens are stored as SHA-256 and never logged. The reason for a refusal goes to the log only.
 
-The routes decide nothing about the rest of the app, and there is no guard for other routes yet:
-the crate is meant for apps that something else, such as a client certificate, already closes.
+## The app's own routes
+
+The routes decide nothing about the rest of the app. `router_and_gate()` also gives a `Gate`, to call
+in the app's own middleware:
+
+```rust
+use axum::http::{HeaderMap, Method};
+use kagi_owner::{Closed, Gate, Store};
+
+async fn may_change<S: Store>(gate: &Gate<S>, method: &Method, headers: &HeaderMap) -> bool {
+	match gate.check(method, headers).await {
+		Ok(()) => true,
+		Err(Closed::SignedOut | Closed::ForeignPage | Closed::Unknown) => false,
+	}
+}
+```
+
+A session is enough to read. A change also needs the `Origin` of the app's own page.
+
+The crate is still meant for apps that something else, such as a client certificate, already closes.
 Without that, anybody could fill the ceremony store from many networks and keep the person from
 signing in.
 

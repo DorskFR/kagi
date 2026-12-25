@@ -252,6 +252,26 @@ impl<S: Store> Owner<S> {
 			.await?)
 	}
 
+	/// Ends every session and every app's login, this one included.
+	pub(crate) async fn sign_out_everywhere(&self, cookie: Option<&str>) -> Result<(), Failure> {
+		let session = hash(cookie.ok_or(Failure::Refused)?);
+		if self.store.read().await?.session(&session, now()).is_none() {
+			return Err(Failure::Refused);
+		}
+		self.store
+			.change(move |state| {
+				if state.session(&session, now()).is_none() {
+					return Err(Failure::Refused);
+				}
+				state.sessions.clear();
+				state.devices.clear();
+				Ok(())
+			})
+			.await??;
+		tracing::info!("signed out everywhere");
+		Ok(())
+	}
+
 	pub(crate) async fn check_link(&self, token: &str) -> Result<(), Failure> {
 		self.link(token).await.map(drop)
 	}

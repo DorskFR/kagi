@@ -1,4 +1,5 @@
 use std::fmt::Write;
+use std::time::Duration;
 
 use kagi::{StoreError, Url};
 
@@ -11,6 +12,8 @@ pub enum Command {
 	/// Makes the link that adds a passkey to the app at this address: good once, for 24 hours. An
 	/// earlier one ends.
 	Link(Url),
+	/// The same with a shorter or longer life than 24 hours, in whole minutes.
+	LinkFor(Url, Duration),
 	/// Ends an open link.
 	EndLink,
 	/// Shows the passkeys.
@@ -25,26 +28,8 @@ impl Command {
 	/// Runs it and returns the text to print. After [`Command::Link`] that text is a secret.
 	pub async fn run(self, store: &impl Store) -> Result<String, StoreError> {
 		match self {
-			Self::Link(url) => {
-				kagi::relying_party(&url, None, "link")?;
-				let (token, token_sha256) = token()?;
-				let expires_at = now() + LINK_SECONDS;
-				let held = store
-					.change(move |state| {
-						state.link = Some(Link {
-							token_sha256,
-							expires_at,
-						});
-						state.passkeys.len()
-					})
-					.await?;
-				let mut page = url.join("/enrol")?;
-				page.set_fragment(Some(&token));
-				Ok(format!(
-					"{page}\n\nGood once, for 24 hours. Passkeys already there: {held}. One you \
-					 don't know is somebody else's way in."
-				))
-			}
+			Self::Link(url) => link(store, &url, LINK_SECONDS).await,
+			Self::LinkFor(url, life) => link(store, &url, life.as_secs()).await,
 			Self::EndLink => {
 				let at = now();
 				let ended = store
@@ -107,4 +92,34 @@ impl Command {
 			}
 		}
 	}
+}
+
+async fn link(store: &impl Store, url: &Url, seconds: u64) -> Result<String, StoreError> {
+	kagi::relying_party(url, None, "link")?;
+	let minutes = seconds / 60;
+	let life = match minutes {
+		0 => return Err("a link lives at least a minute".into()),
+		1 => "a minute".into(),
+		_ if minutes.is_multiple_of(60) && minutes > 60 => format!("{} hours", minutes / 60),
+		_ => format!("{minutes} minutes"),
+	};
+	let (token, token_sha256) = token()?;
+	let expires_at = now()
+		.checked_add(minutes * 60)
+		.ok_or("a link cannot live that long")?;
+	let held = store
+		.change(move |state| {
+			state.link = Some(Link {
+				token_sha256,
+				expires_at,
+			});
+			state.passkeys.len()
+		})
+		.await?;
+	let mut page = url.join("/enrol")?;
+	page.set_fragment(Some(&token));
+	Ok(format!(
+		"{page}\n\nGood once, for {life}. Passkeys already there: {held}. One you don't know is \
+		 somebody else's way in."
+	))
 }
