@@ -821,7 +821,7 @@ async fn a_made_up_login_or_cookie_never_reaches_a_write() {
 #[tokio::test]
 async fn a_link_lives_as_long_as_the_app_says() {
 	let mut browser = Browser::new();
-	let link = |minutes| Command::LinkFor(url(), Duration::from_secs(minutes * 60));
+	let link = |minutes: u64| Command::LinkFor(url(), Duration::from_secs(minutes * 60));
 	let text = link(15).run(&browser.store).await.unwrap();
 	assert!(text.contains("Good once, for 15 minutes."), "{text}");
 	let left = browser.store.read().await.unwrap().link.unwrap().expires_at - now();
@@ -829,7 +829,7 @@ async fn a_link_lives_as_long_as_the_app_says() {
 	let page = Url::parse(text.lines().next().unwrap()).unwrap();
 	let token = page.fragment().unwrap().to_owned();
 
-	let link = |minutes| Command::LinkFor(url(), Duration::from_secs(minutes * 60));
+	let link = |minutes: u64| Command::LinkFor(url(), Duration::from_secs(minutes * 60));
 	assert!(link(0).run(&browser.store).await.is_err());
 	assert_eq!(
 		browser
