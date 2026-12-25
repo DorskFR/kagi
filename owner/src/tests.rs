@@ -1,10 +1,11 @@
 mod soft;
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
-use axum::http::{Request, StatusCode, header};
+use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use http_body_util::BodyExt;
 use kagi::{StoreError, Url};
 use serde_json::{Value, json};
@@ -12,7 +13,7 @@ use soft::SoftKey;
 use tower::ServiceExt;
 
 use crate::state::{Link, SESSION_SECONDS, hash, now};
-use crate::{Command, FileStore, MemoryStore, Owner, State, Store};
+use crate::{Closed, Command, FileStore, Gate, MemoryStore, Owner, State, Store};
 
 const ORIGIN: &str = "https://app.example";
 
@@ -815,4 +816,152 @@ async fn a_made_up_login_or_cookie_never_reaches_a_write() {
 	assert_eq!(remove, StatusCode::UNAUTHORIZED);
 	assert!(browser.store.meanwhile.lock().unwrap().is_some());
 	assert_eq!(browser.check(Some(&login)).await, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn a_link_lives_as_long_as_the_app_says() {
+	let mut browser = Browser::new();
+	let link = |minutes| Command::LinkFor(url(), Duration::from_secs(minutes * 60));
+	let text = link(15).run(&browser.store).await.unwrap();
+	assert!(text.contains("Good once, for 15 minutes."), "{text}");
+	let left = browser.store.read().await.unwrap().link.unwrap().expires_at - now();
+	assert!((14 * 60..=15 * 60).contains(&left), "{left}");
+	let page = Url::parse(text.lines().next().unwrap()).unwrap();
+	let token = page.fragment().unwrap().to_owned();
+
+	let link = |minutes| Command::LinkFor(url(), Duration::from_secs(minutes * 60));
+	assert!(link(0).run(&browser.store).await.is_err());
+	assert_eq!(
+		browser
+			.enrol(&token, "Phone", &mut SoftKey::new(1, ORIGIN))
+			.await,
+		StatusCode::NO_CONTENT,
+		"a refused link leaves the open one alone"
+	);
+	let text = Command::Link(url()).run(&browser.store).await.unwrap();
+	assert!(text.contains("Good once, for 24 hours."), "{text}");
+}
+
+#[tokio::test]
+async fn signing_out_everywhere_ends_every_session_and_app() {
+	let (mut browser, key) = with_app().await;
+	let first = browser.cookie.clone();
+	let login = browser.app_login("Fold").await;
+	browser.cookie = None;
+	assert_eq!(browser.sign_in(&key).await, StatusCode::NO_CONTENT);
+	let second = browser.cookie.clone();
+	assert_ne!(first, second);
+
+	browser.cookie = None;
+	let everywhere = "/logout/everywhere";
+	assert_eq!(
+		browser.post(everywhere, json!({})).await.0,
+		StatusCode::UNAUTHORIZED
+	);
+	browser.cookie = first.clone();
+	assert_eq!(browser.status().await["signedIn"], true, "nobody asked yet");
+	browser.wait(601).await;
+	assert_eq!(
+		browser.post(everywhere, json!({})).await.0,
+		StatusCode::NO_CONTENT,
+		"an older session may: it only takes access away"
+	);
+	assert_eq!(browser.cookie, None);
+	for cookie in [first, second] {
+		browser.cookie = cookie;
+		assert_eq!(browser.status().await["signedIn"], false);
+	}
+	assert_eq!(browser.check(Some(&login)).await, StatusCode::UNAUTHORIZED);
+	assert_eq!(browser.store.read().await.unwrap().passkeys.len(), 1);
+}
+
+fn sent(cookie: Option<&str>, origin: Option<&str>, site: Option<&str>) -> HeaderMap {
+	let mut headers = HeaderMap::new();
+	for (name, value) in [
+		("cookie", cookie),
+		("origin", origin),
+		("sec-fetch-site", site),
+	] {
+		if let Some(value) = value {
+			headers.insert(name, value.parse().unwrap());
+		}
+	}
+	headers
+}
+
+#[tokio::test]
+async fn the_gate_wants_a_session_and_for_a_change_also_the_own_page() {
+	let (browser, _) = signed_in().await;
+	let owner = Owner::new("app", &url(), browser.store.clone()).unwrap();
+	let (_, gate): (Router, Gate<Both>) = owner.router_and_gate();
+	let cookie = browser.cookie.as_deref();
+	let made_up = Some("__Host-app_session=made-up");
+	let (own, same) = (Some(ORIGIN), Some("same-origin"));
+
+	for method in [Method::GET, Method::HEAD] {
+		let check = async |headers: HeaderMap| gate.check(&method, &headers).await;
+		assert_eq!(check(sent(cookie, None, None)).await, Ok(()));
+		assert_eq!(check(sent(None, own, same)).await, Err(Closed::SignedOut));
+		assert_eq!(
+			check(sent(made_up, own, same)).await,
+			Err(Closed::SignedOut)
+		);
+	}
+	for method in [Method::POST, Method::PUT, Method::PATCH, Method::DELETE] {
+		let check = async |headers: HeaderMap| gate.check(&method, &headers).await;
+		assert_eq!(check(sent(cookie, own, same)).await, Ok(()));
+		assert_eq!(check(sent(None, own, same)).await, Err(Closed::SignedOut));
+		assert_eq!(
+			check(sent(made_up, own, same)).await,
+			Err(Closed::SignedOut)
+		);
+		for (origin, site) in [
+			(None, None),
+			(None, same),
+			(Some("https://evil.example"), None),
+			(Some("https://sub.app.example"), same),
+			(Some("null"), same),
+			(own, Some("same-site")),
+			(own, Some("cross-site")),
+		] {
+			assert_eq!(
+				check(sent(cookie, origin, site)).await,
+				Err(Closed::ForeignPage),
+				"{method} {origin:?} {site:?}"
+			);
+		}
+	}
+	browser.wait(SESSION_SECONDS + 1).await;
+	assert_eq!(
+		gate.check(&Method::GET, &sent(cookie, None, None)).await,
+		Err(Closed::SignedOut),
+		"it ran out"
+	);
+}
+
+struct Broken;
+
+impl Store for Broken {
+	async fn read(&self) -> Result<State, StoreError> {
+		Err("away".into())
+	}
+
+	async fn change<T, F>(&self, _: F) -> Result<T, StoreError>
+	where
+		T: Send + 'static,
+		F: FnOnce(&mut State) -> T + Send + 'static,
+	{
+		Err("away".into())
+	}
+}
+
+#[tokio::test]
+async fn the_gate_stays_closed_while_the_store_is_away() {
+	let owner = Owner::new("app", &url(), Broken).unwrap();
+	let (_, gate): (Router, Gate<Broken>) = owner.router_and_gate();
+	let headers = sent(Some("__Host-app_session=x"), Some(ORIGIN), None);
+	assert_eq!(
+		gate.check(&Method::GET, &headers).await,
+		Err(Closed::Unknown)
+	);
 }

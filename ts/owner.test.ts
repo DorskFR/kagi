@@ -39,6 +39,16 @@ test('signing in answers the challenge', async () => {
 	]);
 });
 
+test('signing out everywhere is one call of its own', async () => {
+	const { owner, sent } = client(answer(204), answer(204));
+	await owner.signOutEverywhere();
+	await owner.signOut();
+	expect(sent().map(([path]) => path)).toEqual([
+		'/auth/passkey/logout/everywhere',
+		'/auth/passkey/logout',
+	]);
+});
+
 test('a dismissed dialog, an old sign-in and a dead link are told apart', async () => {
 	const dismissed = client(answer(200, started));
 	dismissed.get.mockRejectedValue(new DOMException('', 'NotAllowedError'));
