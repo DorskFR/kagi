@@ -5,7 +5,7 @@ link, on top of `kagi`. There are no users, names or roles, and no route that cr
 with several users uses `kagi` directly.
 
 ```toml
-kagi-owner = { git = "https://github.com/DorskFR/kagi", tag = "v0.10.0" }
+kagi-owner = { git = "https://github.com/DorskFR/kagi", tag = "v0.11.0" }
 ```
 
 ```rust

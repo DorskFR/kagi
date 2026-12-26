@@ -437,7 +437,7 @@ async fn app_start<S: Store>(
 ) -> Result<Response, Failure> {
 	let Json(AppStart { challenge, name }) = body?;
 	let cookie = app.cookie(&headers);
-	let address = app.owner.start_app(cookie, challenge, &name).await?;
+	let address = app.owner.start_app(cookie, &challenge, &name).await?;
 	Ok(Json(json!({ "address": address })).into_response())
 }
 
