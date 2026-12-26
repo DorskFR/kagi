@@ -216,6 +216,20 @@ fn passkeys_for(setting: &str, url: &Url, key: &[u8]) -> Result<(), String> {
 
 kagi checks the certificate only, because that is all Android puts in the origin: every app signed with a listed key passes. The package name counts for Android alone. Apps that must be kept apart need a key each.
 
+### An app beside the site
+
+An app that can't use the site's passkeys itself sends the person to the browser. `AppCodes` hands it the sign-in: PKCE, S256
+only, a code good once and for a minute. The page and the routes are the app's; `kagi-owner` has them for one person.
+
+```rust
+use kagi::{AppCodes, Error};
+
+fn hand_over(codes: &AppCodes<i64>, challenge: &str, verifier: &str) -> Result<Option<i64>, Error> {
+	let code = codes.start(challenge, 7)?; // in the browser, signed in: goes into the address that opens the app
+	Ok(codes.finish(&code, verifier)) // from the app: its account, or nothing
+}
+```
+
 ## Browser
 
 ```ts

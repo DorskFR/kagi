@@ -1,13 +1,7 @@
 //! Sign-in for an app beside the site: the passkey is used in the browser, a code good once goes to
 //! the app, and the app trades it for a login of its own (PKCE, RFC 7636, S256 only).
 
-use std::collections::HashMap;
-use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, Instant};
-
-use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use kagi::Url;
+use kagi::{AppCodes, Url};
 
 use crate::http::Failure;
 use crate::owner::label;
@@ -16,53 +10,31 @@ use crate::state::{
 };
 use crate::{Owner, Store};
 
-const CODE_LIFETIME: Duration = Duration::from_secs(60);
-const MAX_CODES: usize = 16;
-
-struct Pending {
-	challenge: String,
+pub(crate) struct Pending {
 	name: String,
 	session: String,
-	since: Instant,
 }
 
-/// The open codes, by their hash. Lost at a restart: the person signs in again.
 pub(crate) struct Phones {
 	callback: Url,
-	codes: Mutex<HashMap<String, Pending>>,
+	codes: AppCodes<Pending>,
 }
 
 impl Phones {
 	pub(crate) fn new(callback: Url) -> Self {
 		Self {
 			callback,
-			codes: Mutex::default(),
+			codes: AppCodes::default(),
 		}
-	}
-
-	fn keep(&self, code: String, pending: Pending, now: Instant) -> Result<(), Failure> {
-		let mut codes = self.codes.lock().unwrap_or_else(PoisonError::into_inner);
-		codes.retain(|_, open| now - open.since < CODE_LIFETIME);
-		if codes.len() >= MAX_CODES {
-			return Err(Failure::TooMany(CODE_LIFETIME));
-		}
-		codes.insert(code, pending);
-		Ok(())
-	}
-
-	fn take(&self, code: &str, now: Instant) -> Option<Pending> {
-		let mut codes = self.codes.lock().unwrap_or_else(PoisonError::into_inner);
-		codes
-			.remove(code)
-			.filter(|open| now - open.since < CODE_LIFETIME)
 	}
 }
 
-/// 32 bytes in base64url, as S256 makes them.
-fn is_challenge(challenge: &str) -> bool {
-	URL_SAFE_NO_PAD
-		.decode(challenge)
-		.is_ok_and(|bytes| bytes.len() == 32)
+fn refused(error: kagi::Error) -> Failure {
+	match error {
+		kagi::Error::Challenge => Failure::Invalid,
+		kagi::Error::TooMany { retry_after } => Failure::TooMany(retry_after),
+		error => Failure::Internal(error.to_string()),
+	}
 }
 
 impl<S: Store> Owner<S> {
@@ -82,23 +54,16 @@ impl<S: Store> Owner<S> {
 	pub(crate) async fn start_app(
 		&self,
 		cookie: Option<&str>,
-		challenge: String,
+		challenge: &str,
 		name: &str,
 	) -> Result<String, Failure> {
 		let phones = self.phones()?;
 		let session = self.recent(cookie).await?;
-		if !is_challenge(&challenge) {
-			return Err(Failure::Invalid);
-		}
-		let (code, code_hash) = token()?;
-		let since = Instant::now();
 		let pending = Pending {
-			challenge,
 			name: label(name)?,
 			session,
-			since,
 		};
-		phones.keep(code_hash, pending, since)?;
+		let code = phones.codes.start(challenge, pending).map_err(refused)?;
 		let mut address = phones.callback.clone();
 		address.query_pairs_mut().append_pair("code", &code);
 		Ok(address.into())
@@ -108,8 +73,8 @@ impl<S: Store> Owner<S> {
 	pub(crate) async fn finish_app(&self, code: &str, verifier: &str) -> Result<String, Failure> {
 		let open = self
 			.phones()?
-			.take(&hash(code), Instant::now())
-			.filter(|open| open.challenge == hash(verifier))
+			.codes
+			.finish(code, verifier)
 			.ok_or(Failure::Refused)?;
 		let (login, token_sha256) = token()?;
 		let name = open.name.clone();

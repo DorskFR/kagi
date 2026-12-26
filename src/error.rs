@@ -20,6 +20,9 @@ pub enum Error {
 	Purpose,
 	#[error("the passkey ceremony belongs to another session")]
 	Binding,
+	/// What the app sent to start with is not the SHA-256 of a secret.
+	#[error("the app's challenge is not a checksum")]
+	Challenge,
 	/// The browser's answer did not verify. `name` is the normalised name the sign-in was
 	/// started for, so the app can count the failure against it. `reason` is for the server's
 	/// log only: sent to a browser it tells which names and passkeys exist.
