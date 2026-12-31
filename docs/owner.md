@@ -5,7 +5,7 @@ link, on top of `kagi`. There are no users, names or roles, and no route that cr
 with several users uses `kagi` directly.
 
 ```toml
-kagi-owner = { git = "https://github.com/DorskFR/kagi", tag = "v0.11.0" }
+kagi-owner = { git = "https://github.com/DorskFR/kagi", tag = "v0.12.0" }
 ```
 
 ```rust
@@ -120,6 +120,8 @@ address to it, and everything else to the app.
 
 `kagi-service link`, `link --end`, `list`, `remove ID` and `remove-app ID` are the commands above. With a wrong
 setting it logs the reason and answers 404.
+
+An app with accounts of its own runs `kagi-service verify` instead: see the reference.
 
 The app can ask who is there: `GET /auth/passkey` with the request's `Cookie` header, sent to the
 service directly, answers `signedIn: true` for a session. Send only that header, trust no other

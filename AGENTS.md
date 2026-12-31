@@ -22,7 +22,7 @@ This project follows kihon (`~/Documents/kihon`). The rules below are specific t
 - No HTTP, sessions, cookies, CSRF or user tables in the `kagi` crate; it returns verified results
   and the apps keep the rest. `kagi-owner` (`owner/`) is that rest for apps with one person; it
   never learns about users or roles. `kagi-service` (`service/`)
-  runs it as a program for apps in other languages; its image is built on every tag.
+  runs it as a program for apps in other languages, and `kagi-service verify` the bare ceremonies for those with accounts; its image is built on every tag.
 - A ceremony store never evicts a live ceremony: caps refuse.
 - Decoy answers must stay indistinguishable from real ones, across restarts with the same key.
 - Keep the webauthn-rs `Passkey` serde format: apps store it as is.

@@ -1,3 +1,5 @@
+mod verify;
+
 use std::env;
 use std::error::Error;
 use std::process::ExitCode;
@@ -11,6 +13,7 @@ use tokio::signal::unix::{SignalKind, signal};
 
 const USAGE: &str = "\
 kagi-service [serve]       answer /auth/passkey
+kagi-service verify        check passkeys for an app that has accounts and keeps the passkeys itself
 kagi-service link          print the link that adds a passkey: good once, 24 hours, a secret
 kagi-service link --end    end the open link
 kagi-service list          show the passkeys
@@ -22,13 +25,17 @@ KAGI_URL     where the app is opened, such as https://app.example
 KAGI_STATE   the file that keeps everything
 KAGI_CALLBACK  lets an app sign in through the browser: the address that opens it, such as
                myapp://signed-in
-KAGI_LISTEN  address to serve on, 0.0.0.0:8099 by default";
+KAGI_LISTEN  address to serve on, 0.0.0.0:8099 by default; 127.0.0.1:8099 for verify, which takes
+             whoever reaches it for the app
+
+verify needs KAGI_APP and KAGI_URL only";
 
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
 #[derive(Debug, PartialEq, Eq)]
 enum Task {
 	Serve,
+	Verify,
 	Link,
 	Other(Command),
 }
@@ -36,6 +43,7 @@ enum Task {
 fn task(words: &[&str]) -> Option<Task> {
 	Some(match words {
 		[] | ["serve"] => Task::Serve,
+		["verify"] => Task::Verify,
 		["link"] => Task::Link,
 		["link", "--end"] => Task::Other(Command::EndLink),
 		["list"] => Task::Other(Command::List),
@@ -59,19 +67,24 @@ fn passkeys() -> Result<Router> {
 	Ok(owner.router())
 }
 
+fn verifier() -> Result<Router> {
+	let url = Url::parse(&setting("KAGI_URL")?)?;
+	Ok(verify::router(&setting("KAGI_APP")?, &url)?)
+}
+
 /// With a wrong setting it still runs, and answers 404: next to an app in one pod, a program that
 /// keeps failing takes the app away with it.
-async fn serve() -> Result<()> {
+async fn serve(routes: Result<Router>, address: &str) -> Result<()> {
 	tracing_subscriber::fmt()
 		.with_writer(std::io::stderr)
 		.with_ansi(false)
 		.init();
-	let routes = passkeys().unwrap_or_else(|error| {
+	let routes = routes.unwrap_or_else(|error| {
 		tracing::error!(%error, "passkeys off");
 		off()
 	});
 	let app = routes.route("/healthz", get(async || "ok"));
-	let listen = env::var("KAGI_LISTEN").unwrap_or_else(|_| "0.0.0.0:8099".into());
+	let listen = env::var("KAGI_LISTEN").unwrap_or_else(|_| address.into());
 	let listener = TcpListener::bind(&listen).await?;
 	tracing::info!(listen, "serving");
 	let mut end = signal(SignalKind::terminate())?;
@@ -86,7 +99,8 @@ async fn serve() -> Result<()> {
 
 async fn run(task: Task) -> Result<()> {
 	let command = match task {
-		Task::Serve => return serve().await,
+		Task::Serve => return serve(passkeys(), "0.0.0.0:8099").await,
+		Task::Verify => return serve(verifier(), "127.0.0.1:8099").await,
 		Task::Link => Command::Link(Url::parse(&setting("KAGI_URL")?)?),
 		Task::Other(command) => command,
 	};
@@ -121,6 +135,7 @@ mod tests {
 	#[test]
 	fn unknown_words_run_nothing() {
 		assert_eq!(task(&[]), Some(Task::Serve));
+		assert_eq!(task(&["verify"]), Some(Task::Verify));
 		assert_eq!(task(&["link"]), Some(Task::Link));
 		assert_eq!(
 			task(&["link", "--end"]),
