@@ -1082,7 +1082,7 @@ dependencies = [
 
 [[package]]
 name = "kagi"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "base64 0.23.1",
  "getrandom",
@@ -1099,7 +1099,7 @@ dependencies = [
 
 [[package]]
 name = "kagi-owner"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -1119,11 +1119,20 @@ dependencies = [
 
 [[package]]
 name = "kagi-service"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "axum",
+ "base64 0.23.1",
+ "getrandom",
+ "http-body-util",
  "kagi-owner",
+ "p256",
+ "serde",
+ "serde_cbor_2",
+ "serde_json",
+ "sha2",
  "tokio",
+ "tower",
  "tracing",
  "tracing-subscriber",
 ]

@@ -230,6 +230,28 @@ fn hand_over(codes: &AppCodes<i64>, challenge: &str, verifier: &str) -> Result<O
 }
 ```
 
+### An app with accounts, in another language
+
+`kagi-service verify` (image `ghcr.io/dorskfr/kagi-service`, settings `KAGI_APP` and `KAGI_URL`) runs the ceremonies for it.
+It stores nothing but open ceremonies: the app keeps each `passkey` as it comes, with its user and its `credentialId`, which
+must be unique. Bodies are JSON, all `POST`:
+
+| Path | The app sends | It gets |
+| --- | --- | --- |
+| `/verify/add/start` | `user`, `name`, `displayName`, `binding`, `data`, `address`, `passkeys`: all the user has | `ceremony`, `options` |
+| `/verify/add/finish` | `ceremony`, `binding`, `credential` | `user`, `data`, `credentialId`, `passkey` |
+| `/verify/sign-in/start` | `address` | `ceremony`, `options` |
+| `/verify/sign-in/finish` | `ceremony`, `credential`, `held`: `{ user, passkey }` stored under `credential.id`, or `null` | `user`, and `passkey` when the stored one changed |
+
+- The app checks the person before `add/start`, by the password or a recent sign-in. `binding` ties the finish to the same
+  session; `user` at the finish is who started it. `data` is carried along, such as the passkey's name.
+- `KAGI_APP` (lowercase letters, digits and dashes) never changes: it is part of every passkey, and under another name none
+  signs in.
+- The passkey itself names its user: a sign-in with a passkey stored under another user is refused.
+- Refusals are `401 refused`, too many ceremonies of one `address` `429 too_many`, with the reason in the log only.
+- It takes whoever reaches it for the app, so it listens on `127.0.0.1` unless `KAGI_LISTEN` says otherwise. Sessions,
+  same-origin checks and counting refused attempts stay in the app.
+
 ## Browser
 
 ```ts
