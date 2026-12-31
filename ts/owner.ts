@@ -109,6 +109,8 @@ export function ownerClient(environment: Partial<OwnerEnvironment> = {}) {
 			await post('/login/finish', { ceremony, credential });
 		},
 		signOut: () => post('/logout').then(() => {}),
+		/** Ends every session and every app's login, this one included. */
+		signOutEverywhere: () => post('/logout/everywhere').then(() => {}),
 		add: (name: string) => create('/add', {}, name),
 		remove: (id: number) => post('/remove', { id }).then(() => {}),
 		/** Hands an app beside the site its sign-in: the address to open, good once and for a minute. */

@@ -14,7 +14,7 @@ use kagi::{Error, RegistrationFinish, SignInFinish, StepUp, StepUpRequired, Stor
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::state::{SESSION_SECONDS, now};
+use crate::state::{SESSION_SECONDS, hash, now};
 use crate::{Owner, Store};
 
 const MAX_BODY: usize = 64 * 1024;
@@ -342,6 +342,14 @@ async fn logout<S: Store>(
 	Ok((StatusCode::NO_CONTENT, app.set_cookie("", 0)).into_response())
 }
 
+async fn logout_everywhere<S: Store>(
+	Extract(app): Shared<S>,
+	headers: HeaderMap,
+) -> Result<Response, Failure> {
+	app.owner.sign_out_everywhere(app.cookie(&headers)).await?;
+	Ok((StatusCode::NO_CONTENT, app.set_cookie("", 0)).into_response())
+}
+
 async fn link<S: Store>(
 	Extract(app): Shared<S>,
 	headers: HeaderMap,
@@ -514,15 +522,22 @@ impl<S: Store> Owner<S> {
 	/// The routes under `/auth/passkey`, to merge into the app's router. The app's own rules on
 	/// who may reach it go around them.
 	pub fn router<T: Clone + Send + Sync + 'static>(self) -> Router<T> {
+		self.router_and_gate().0
+	}
+
+	/// The same routes, and the check for the app's own.
+	pub fn router_and_gate<T: Clone + Send + Sync + 'static>(self) -> (Router<T>, Gate<S>) {
 		let app = Arc::new(App {
 			owner: self,
 			failures: Failures::default(),
 		});
+		let gate = Gate(Arc::clone(&app));
 		let routes = Router::new()
 			.route("/", get(status::<S>))
 			.route("/login/start", post(login_start::<S>))
 			.route("/login/finish", post(login_finish::<S>))
 			.route("/logout", post(logout::<S>))
+			.route("/logout/everywhere", post(logout_everywhere::<S>))
 			.route("/link", post(link::<S>))
 			.route("/link/start", post(link_start::<S>))
 			.route("/link/finish", post(link_finish::<S>))
@@ -541,7 +556,51 @@ impl<S: Store> Owner<S> {
 				same_origin::<S>,
 			))
 			.with_state(app);
-		Router::new().nest("/auth/passkey", routes)
+		(Router::new().nest("/auth/passkey", routes), gate)
+	}
+}
+
+/// Why a [`Gate`] stays closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Closed {
+	/// Nobody is signed in.
+	SignedOut,
+	/// There is a session, but the app's own page did not send this change.
+	ForeignPage,
+	/// The store gave no answer; the reason is in the log.
+	Unknown,
+}
+
+/// Decides for the app's own routes whether the person's session came with a request.
+pub struct Gate<S>(Arc<App<S>>);
+
+impl<S> Clone for Gate<S> {
+	fn clone(&self) -> Self {
+		Self(Arc::clone(&self.0))
+	}
+}
+
+impl<S: Store> Gate<S> {
+	/// A session alone reads. Everything but GET and HEAD also needs the `Origin` of the app's
+	/// own page. It extends no session: the page's `status()` does.
+	///
+	/// # Errors
+	/// Says why the request must be turned down.
+	pub async fn check(&self, method: &Method, headers: &HeaderMap) -> Result<(), Closed> {
+		let cookie = self.0.cookie(headers).ok_or(Closed::SignedOut)?;
+		let state = self.0.owner.store.read().await.map_err(|error| {
+			tracing::error!(%error, "passkeys failed");
+			Closed::Unknown
+		})?;
+		if state.session(&hash(cookie), now()).is_none() {
+			return Err(Closed::SignedOut);
+		}
+		let reads = matches!(*method, Method::GET | Method::HEAD);
+		if reads || from_page_of(&self.0.owner.origin, headers) {
+			Ok(())
+		} else {
+			Err(Closed::ForeignPage)
+		}
 	}
 }
 
